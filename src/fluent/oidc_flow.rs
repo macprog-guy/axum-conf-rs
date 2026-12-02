@@ -45,7 +45,9 @@ use crate::{
 const SESSION_PKCE_VERIFIER: &str = "oidc_pkce_verifier";
 const SESSION_CSRF_STATE: &str = "oidc_csrf_state";
 const SESSION_NONCE: &str = "oidc_nonce";
-const SESSION_ACCESS_TOKEN: &str = "oidc_access_token";
+/// Its presence marks the session as authenticated; public as
+/// [`crate::session::AUTHENTICATED_SESSION_KEY`].
+const SESSION_ACCESS_TOKEN: &str = crate::session::AUTHENTICATED_SESSION_KEY;
 const SESSION_REFRESH_TOKEN: &str = "oidc_refresh_token";
 const SESSION_ID_TOKEN: &str = "oidc_id_token";
 const SESSION_TOKEN_EXPIRY: &str = "oidc_token_expiry";

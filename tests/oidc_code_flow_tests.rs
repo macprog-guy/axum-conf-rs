@@ -28,6 +28,13 @@ use keycloak::KeycloakContainer;
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// Reports whether the request's session carries the public authenticated marker.
+async fn session_auth_handler(session: axum_conf::Session) -> String {
+    axum_conf::session::is_session_authenticated(&session)
+        .await
+        .to_string()
+}
+
 async fn protected_handler(identity: AuthenticatedIdentity) -> String {
     format!(
         "user={} email={} method={:?}",
@@ -171,7 +178,8 @@ async fn test_oidc_auth_code_flow_full() {
             Router::new()
                 .route("/protected", get(protected_handler))
                 .route("/optional", get(optional_handler))
-                .route("/dashboard", get(|| async { "dashboard" })),
+                .route("/dashboard", get(|| async { "dashboard" }))
+                .route("/session-auth", get(session_auth_handler)),
         )
         .setup_middleware()
         .await
@@ -234,6 +242,18 @@ async fn test_oidc_auth_code_flow_full() {
     // The pre-login session (holds the CSRF state / PKCE verifier / nonce).
     let pre_login_cookie = session_cookie(resp.headers())
         .expect("Login should set a session cookie for the flow state");
+
+    // The flow-state session is anonymous: it carries no authenticated marker.
+    let anon = client
+        .get(format!("{base_url}/session-auth"))
+        .header("cookie", &pre_login_cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(anon, "false", "pre-login session must be anonymous");
 
     let keycloak_auth_url = resp
         .headers()
@@ -390,6 +410,17 @@ async fn test_oidc_auth_code_flow_full() {
     );
 
     // ── 5. Session-based identity ────────────────────────────────────────
+
+    // The rotated session carries the public authenticated marker.
+    let authed = client
+        .get(format!("{base_url}/session-auth"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(authed, "true", "post-login session must be authenticated");
 
     // With session cookies, protected endpoint should now work
     let resp = client

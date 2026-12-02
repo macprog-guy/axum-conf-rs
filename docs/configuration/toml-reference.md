@@ -253,6 +253,8 @@ max_idle_time = "5m"                  # Connection idle timeout (optional)
 [logging]
 format = "json"                       # Log format (default: "default")
                                       # Options: "json", "compact", "pretty", "default"
+log_query = "none"                    # Query string on the request span (default: "none")
+                                      # Options: "none" (path only), "keys" (names, no values), "full"
 
 # OpenTelemetry Configuration (requires 'opentelemetry' feature)
 [logging.opentelemetry]

@@ -1,7 +1,7 @@
 //! Observability middleware: logging, metrics, and OpenTelemetry tracing.
 
 use super::router::FluentRouter;
-use crate::HttpMiddleware;
+use crate::{HttpMiddleware, LogQuery};
 
 use {axum::body::Body, http::Request, tower_http::trace::TraceLayer as TowerHTTPLayer};
 
@@ -421,24 +421,53 @@ where
             return self;
         }
 
-        tracing::trace!("Logging middleware enabled");
+        let log_query = self.config.logging.log_query;
+        if log_query == LogQuery::Full && self.config.is_production {
+            tracing::warn!(
+                "logging.log_query = \"full\" in production: request query strings (OIDC \
+                 authorization codes, Datastar signals, ...) will be written to the logs"
+            );
+        }
+
+        tracing::trace!(?log_query, "Logging middleware enabled");
         self.inner = self
             .inner
             .layer(
-                TowerHTTPLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+                TowerHTTPLayer::new_for_http().make_span_with(move |request: &Request<Body>| {
                     let request_id = request
                         .headers()
                         .get("x-request-id")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("unknown");
 
-                    let span = tracing::info_span!(
-                        "http_request",
-                        method = %request.method(),
-                        uri = %request.uri(),
-                        request_id = %request_id,
-                        user = tracing::field::Empty,
-                    );
+                    // The query string stays out of the span by default: every
+                    // event emitted inside the span (including WARN lines from
+                    // handlers) inherits these fields, and the query carries
+                    // secrets such as the OIDC callback's authorization `code`.
+                    let span = match log_query {
+                        LogQuery::Full => tracing::info_span!(
+                            "http_request",
+                            method = %request.method(),
+                            uri = %request.uri(),
+                            request_id = %request_id,
+                            user = tracing::field::Empty,
+                        ),
+                        LogQuery::Keys => tracing::info_span!(
+                            "http_request",
+                            method = %request.method(),
+                            uri = %request.uri().path(),
+                            query_keys = %request.uri().query().map(LogQuery::query_keys).unwrap_or_default(),
+                            request_id = %request_id,
+                            user = tracing::field::Empty,
+                        ),
+                        LogQuery::None => tracing::info_span!(
+                            "http_request",
+                            method = %request.method(),
+                            uri = %request.uri().path(),
+                            request_id = %request_id,
+                            user = tracing::field::Empty,
+                        ),
+                    };
 
                     // Extract OpenTelemetry context from incoming headers if feature is enabled
                     #[cfg(feature = "opentelemetry")]

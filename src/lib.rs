@@ -288,6 +288,10 @@ pub mod fluent;
 pub mod resilience;
 mod utils;
 
+#[cfg(feature = "session")]
+#[cfg_attr(docsrs, doc(cfg(feature = "session")))]
+pub mod session;
+
 #[cfg(feature = "circuit-breaker")]
 #[cfg_attr(docsrs, doc(cfg(feature = "circuit-breaker")))]
 pub mod circuit_breaker;
@@ -306,7 +310,7 @@ pub use config::{
     AllRoles, AnyRole, ApplicationRole, ApplicationRoles, AuthMethod, AuthenticatedIdentity, Byte,
     Config, CorsHeader, CorsMethod, HttpConfig, HttpCorsConfig, HttpDeduplicationConfig,
     HttpMiddleware, HttpMiddlewareConfig, HttpProxyOidcConfig, HttpXFrameConfig, LogFormat,
-    LoggingConfig, MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig,
+    LogQuery, LoggingConfig, MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig,
     StaticDirRoute, TracingBase, WithRole, XFrameOptions,
 };
 #[cfg(feature = "keycloak")]

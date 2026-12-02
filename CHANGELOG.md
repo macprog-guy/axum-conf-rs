@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- **The query string is no longer recorded on the `http_request` span.** The span's `uri`
+  field now holds the request **path** only. Every event emitted inside the span inherited the
+  full URI, so WARN lines from handlers leaked the OIDC callback's authorization `code` and
+  Datastar's `?datastar=` signals into the logs and OpenTelemetry exports. New
+  `[logging] log_query = "none" | "keys" | "full"` (default `"none"`): `"keys"` adds a
+  `query_keys` field with the parameter names only; `"full"` restores the previous behaviour
+  and logs a startup warning in production.
+
+### Added
+- **`axum_conf::session` module** (`session` feature) exposing the authenticated-session marker:
+  `AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`, now a stable contract),
+  `is_authenticated(&Record)` for `SessionStore` implementations, and
+  `is_session_authenticated(&Session)` for handlers and middleware.
+- `LogQuery` is re-exported from the crate root.
+
 ## [0.8.4] - 2026-11-06
 
 ### Added

@@ -81,7 +81,7 @@ pub use http::{BasicAuthApiKey, BasicAuthMode, BasicAuthUser, HttpBasicAuthConfi
 pub use http::{CircuitBreakerConfig, CircuitBreakerTargetConfig};
 #[cfg(feature = "session")]
 pub use http::{SameSiteConfig, SessionStoreConfig};
-pub use logging::{LogFormat, LoggingConfig};
+pub use logging::{LogFormat, LogQuery, LoggingConfig};
 
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry;

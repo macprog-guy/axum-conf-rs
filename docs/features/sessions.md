@@ -294,6 +294,23 @@ async fn save_user_data(
 
 > **Note**: When the OIDC Authorization Code Flow is enabled, sessions are also used internally to store authentication tokens. The session-to-identity middleware automatically converts stored tokens into `AuthenticatedIdentity`, with transparent refresh when tokens expire.
 
+### Telling Authenticated Sessions from Anonymous Ones
+
+The auth code flow marks a session as authenticated by storing the access token under
+`axum_conf::session::AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`). Sessions created
+before login completes (by the login redirect or the login route's PKCE state) are
+anonymous. The key name is a stable contract.
+
+```rust
+use axum_conf::session::{is_authenticated, is_session_authenticated};
+
+// In a handler or middleware, on a live session:
+let authed = is_session_authenticated(&session).await;
+
+// In a custom `SessionStore`, on a stored record (e.g. to expire anonymous records sooner):
+let authed = is_authenticated(&record);
+```
+
 ## Session Storage
 
 By default, sessions are stored **in-memory**. This is per-process: each replica

@@ -32,6 +32,7 @@ mod catch_panic;
 mod config;
 mod interactions;
 mod liveness_readiness;
+mod log_query;
 mod ordering;
 mod readiness;
 mod request_id;

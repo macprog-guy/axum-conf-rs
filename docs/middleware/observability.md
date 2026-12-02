@@ -45,6 +45,21 @@ format = "json"  # json, compact, pretty, or default
 2024-01-15T10:30:00.123456Z  INFO axum_conf: POST /api/users -> 201 (45ms)
 ```
 
+### Query Strings Are Not Logged
+
+Every request runs inside an `http_request` span with `method`, `uri`, `request_id` and
+`user` fields, and every event emitted inside the span (including WARN lines from your
+handlers) inherits them. Query strings routinely carry secrets — the OIDC callback's
+authorization `code`, Datastar's `?datastar=` signals — so by default `uri` holds the
+**path only**.
+
+```toml
+[logging]
+log_query = "none"   # default: path only
+# log_query = "keys" # path in `uri`, parameter names in `query_keys` (e.g. "code,state"), no values
+# log_query = "full" # full URI with the query (debugging only; warns at startup in production)
+```
+
 ### Log Levels with RUST_LOG
 
 Control log verbosity:

@@ -14,6 +14,13 @@ pub struct LoggingConfig {
     #[serde(default)]
     pub format: LogFormat,
 
+    /// How much of the request query string to record on the `http_request`
+    /// span. Defaults to [`LogQuery::None`]: query strings routinely carry
+    /// secrets (the OIDC callback's authorization `code`, Datastar signals), and
+    /// every event emitted inside the span inherits its fields.
+    #[serde(default)]
+    pub log_query: LogQuery,
+
     /// OpenTelemetry configuration (optional).
     /// When configured, enables distributed tracing with OTLP export.
     #[cfg(feature = "opentelemetry")]
@@ -26,6 +33,47 @@ impl LoggingConfig {
     /// for symmetry with the other config sections and future validation.
     pub fn validate(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+/// How much of the request query string is recorded on the `http_request` span.
+///
+/// # TOML Values
+///
+/// ```toml
+/// [logging]
+/// log_query = "none"   # default: record the path only
+/// # log_query = "keys" # record the query parameter names, never their values
+/// # log_query = "full" # record the full URI including the query (debugging only)
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LogQuery {
+    /// Record only the request path (the `uri` field holds the path).
+    #[default]
+    None,
+    /// Record the path in `uri` and the comma-separated parameter names in
+    /// `query_keys` (for example `code,state`). Values are never recorded.
+    Keys,
+    /// Record the full request URI, query string included, in `uri`.
+    ///
+    /// The query often holds secrets; a warning is logged at startup when this
+    /// is enabled in production.
+    Full,
+}
+
+impl LogQuery {
+    /// Returns the comma-separated parameter names of a raw query string,
+    /// without their values. Empty names are skipped.
+    pub(crate) fn query_keys(query: &str) -> String {
+        query
+            .split('&')
+            .filter_map(|pair| {
+                let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+                (!key.is_empty()).then_some(key)
+            })
+            .collect::<Vec<_>>()
+            .join(",")
     }
 }
 
@@ -114,6 +162,27 @@ mod tests {
     fn log_format_rejects_unknown_variant() {
         let result = toml::from_str::<Wrapper>("[logging]\nformat = \"verbose\"");
         assert!(result.is_err(), "unknown log format must be rejected");
+    }
+
+    #[test]
+    fn log_query_defaults_to_none_and_parses_variants() {
+        assert_eq!(parse("").log_query, LogQuery::None);
+        assert_eq!(
+            parse("[logging]\nlog_query = \"keys\"").log_query,
+            LogQuery::Keys
+        );
+        assert_eq!(
+            parse("[logging]\nlog_query = \"full\"").log_query,
+            LogQuery::Full
+        );
+        assert!(toml::from_str::<Wrapper>("[logging]\nlog_query = \"some\"").is_err());
+    }
+
+    #[test]
+    fn query_keys_drops_values() {
+        assert_eq!(LogQuery::query_keys("code=SECRET&state=S"), "code,state");
+        assert_eq!(LogQuery::query_keys("flag&x=1&&=v"), "flag,x");
+        assert_eq!(LogQuery::query_keys(""), "");
     }
 
     #[test]

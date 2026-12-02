@@ -568,8 +568,8 @@ The open questions were resolved in favour of the recommended defaults:
 
 Where the implementation differs from the plan above, or found more:
 
-- **Release shape.** All phases landed on one branch under CHANGELOG `[Unreleased]`, rather
-  than Phase 1 shipping separately as 0.8.5. The version in `Cargo.toml` is unchanged.
+- **Release shape.** All phases landed on one branch and ship together as 0.9.0, rather
+  than Phase 1 shipping separately as 0.8.5.
 - **Phase 3 found a bug.** `HttpConfig::middleware` was `#[serde(flatten)]`ed, so the documented
   `[http.middleware] exclude = [...]` table was silently ignored. It is now a plain table, and the
   old `Include`/`Exclude` keys under `[http]` still load with a deprecation warning. Unknown keys

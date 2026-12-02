@@ -363,6 +363,25 @@ pub struct HttpConfig {
     #[serde(default)]
     pub metrics_buckets: Vec<MetricBucketsConfig>,
 
+    /// Default buckets for every histogram recorded through the `metrics` facade
+    /// that has no `metrics_buckets` entry, so it renders as a true histogram
+    /// (`_bucket{le=…}`) rather than a summary.
+    ///
+    /// `None` (the default) uses [`HttpConfig::DEFAULT_METRICS_BUCKETS`], a
+    /// general-purpose latency set in seconds. `[]` opts out: such histograms
+    /// render as summaries, as before 0.9. The built-in response-body-size
+    /// histogram gets byte-scale buckets whenever default buckets are on.
+    #[serde(default)]
+    pub metrics_default_buckets: Option<Vec<f64>>,
+
+    /// Serve `metrics_route` on a separate listener (e.g. `"0.0.0.0:9090"`)
+    /// instead of the main port. The main port then answers `404` for it, so the
+    /// scrape endpoint can be restricted to the monitoring network (for example
+    /// with a Kubernetes `NetworkPolicy`). `metrics_basic_auth` still applies.
+    /// `None` (the default) serves it on the main port.
+    #[serde(default)]
+    pub metrics_bind_addr: Option<String>,
+
     /// Global constant labels added to every exported Prometheus series.
     /// Empty (the default) ⇒ no extra labels. Useful for tagging all series with
     /// e.g. `service = "my-app"`.
@@ -476,6 +495,40 @@ impl HttpConfig {
         "/ready".into()
     }
 
+    /// Default histogram buckets (seconds) used when `metrics_default_buckets` is unset.
+    pub const DEFAULT_METRICS_BUCKETS: &'static [f64] = &[
+        0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+    ];
+
+    /// The effective default histogram buckets (`None` = summaries).
+    #[cfg(feature = "metrics")]
+    pub(crate) fn effective_metrics_default_buckets(&self) -> Option<Vec<f64>> {
+        match &self.metrics_default_buckets {
+            None => Some(Self::DEFAULT_METRICS_BUCKETS.to_vec()),
+            Some(list) if list.is_empty() => None,
+            Some(list) => Some(list.clone()),
+        }
+    }
+
+    /// The separate metrics listener address, parsed (`None` = main port).
+    ///
+    /// # Errors
+    ///
+    /// When `metrics_bind_addr` is not a valid `ip:port` socket address.
+    pub(crate) fn metrics_socket_addr(&self) -> crate::Result<Option<std::net::SocketAddr>> {
+        self.metrics_bind_addr
+            .as_deref()
+            .map(|addr| {
+                addr.parse().map_err(|_| {
+                    crate::Error::invalid_input(format!(
+                        "[http] metrics_bind_addr must be an ip:port socket address, e.g. \
+                         \"0.0.0.0:9090\" (got \"{addr}\")"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
     fn default_metrics_route() -> String {
         "/metrics".into()
     }
@@ -574,6 +627,28 @@ impl HttpConfig {
         #[cfg(feature = "basic-auth")]
         if let Some(basic_auth_config) = &self.basic_auth {
             basic_auth_config.validate()?;
+        }
+
+        if let Some(buckets) = &self.metrics_default_buckets
+            && (buckets.iter().any(|b| !b.is_finite()) || buckets.windows(2).any(|w| w[0] >= w[1]))
+        {
+            return Err(crate::Error::invalid_input(
+                "[http] metrics_default_buckets must be finite and strictly increasing \
+                 (or [] to render histograms as summaries).",
+            ));
+        }
+
+        if let Some(metrics_addr) = self.metrics_socket_addr()? {
+            let same_port = metrics_addr.port() == self.bind_port;
+            let main_ip = self.bind_addr.parse::<std::net::IpAddr>().ok();
+            let overlapping_ip = main_ip.is_none_or(|ip| {
+                ip == metrics_addr.ip() || ip.is_unspecified() || metrics_addr.ip().is_unspecified()
+            });
+            if same_port && overlapping_ip {
+                return Err(crate::Error::invalid_input(
+                    "[http] metrics_bind_addr must differ from the main bind address and port.",
+                ));
+            }
         }
 
         // `metrics_basic_auth` is deliberately independent of `basic_auth`/`oidc`: it is
@@ -783,6 +858,8 @@ impl Default for HttpConfig {
             proxy_oidc: None,
             cors: None,
             metrics_buckets: Vec::new(),
+            metrics_default_buckets: None,
+            metrics_bind_addr: None,
             metrics_global_labels: std::collections::BTreeMap::new(),
             metrics_idle_timeout: None,
             metrics_upkeep_timeout: None,
@@ -941,6 +1018,41 @@ mod tests {
             .validate()
             .expect_err("basic_auth + bearer-only oidc must still be rejected");
         assert!(err.to_string().contains("Cannot configure both"));
+    }
+
+    #[test]
+    fn metrics_default_buckets_are_validated() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.metrics_default_buckets = Some(vec![0.1, 0.1]);
+        assert!(config.http.validate().is_err());
+        config.http.metrics_default_buckets = Some(vec![0.1, f64::NAN]);
+        assert!(config.http.validate().is_err());
+        config.http.metrics_default_buckets = Some(vec![]);
+        assert!(config.http.validate().is_ok());
+        config.http.metrics_default_buckets = Some(vec![0.1, 1.0]);
+        assert!(config.http.validate().is_ok());
+    }
+
+    #[test]
+    fn metrics_bind_addr_is_validated() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.bind_addr = "0.0.0.0".into();
+        config.http.bind_port = 3000;
+        config.http.metrics_bind_addr = Some("not an addr".into());
+        assert!(config.http.validate().is_err());
+        config.http.metrics_bind_addr = Some("127.0.0.1:3000".into());
+        assert!(
+            config.http.validate().is_err(),
+            "same port as an unspecified main bind"
+        );
+        config.http.metrics_bind_addr = Some("0.0.0.0:9090".into());
+        assert!(config.http.validate().is_ok());
+        config.http.bind_addr = "127.0.0.1".into();
+        config.http.metrics_bind_addr = Some("10.0.0.1:3000".into());
+        assert!(
+            config.http.validate().is_ok(),
+            "same port, different address"
+        );
     }
 
     #[cfg(feature = "session")]

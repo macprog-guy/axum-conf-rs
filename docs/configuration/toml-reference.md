@@ -45,6 +45,8 @@ liveness_route = "/live"              # Liveness probe path (default: "/live")
 readiness_route = "/ready"            # Readiness probe path (default: "/ready")
 readiness_check_database = true       # /ready runs SELECT 1 + DB circuit-breaker check (default: true)
 metrics_route = "/metrics"            # Prometheus metrics path (default: "/metrics")
+# metrics_bind_addr = "0.0.0.0:9090"  # Serve metrics_route on its own listener (default: main port)
+# metrics_default_buckets = [0.005, 0.01, 0.1, 1.0]  # Facade histogram buckets (default: seconds set; [] = summaries)
 
 # API versioning
 default_api_version = 1               # Default API version (default: 1)

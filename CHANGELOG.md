@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Metadata when present, else `Accept: text/html`), never for Datastar or `X-Requested-With`
   requests or asset paths (`[http.oidc] redirect_skip_extensions`).
 - The in-memory session store is now bounded (see Added).
+- **Facade histograms render as histograms by default.** Every `metrics::histogram!` without a
+  `metrics_buckets` entry now gets default buckets (seconds) and renders `_bucket{le=…}` lines
+  instead of a summary; the built-in response-body-size histogram gets byte-scale buckets.
+  `/metrics` output is therefore no longer byte-for-byte identical to earlier releases. Set
+  `[http] metrics_default_buckets = []` to keep summaries.
 
 ### Fixed
 - **The `user` field of the `http_request` span was never recorded** for Basic Auth, bearer
@@ -69,6 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anonymous records (`[http] session_max_anonymous`; default 10 000 with the OIDC auth code
   flow, unlimited otherwise), evicting the anonymous record closest to expiry. Authenticated
   sessions are never evicted.
+- **Metrics.** `[http] metrics_default_buckets` (see above). `[http] metrics_bind_addr` serves
+  `/metrics` on its own listener, started and shut down by `start()` (the main port answers
+  `404`); `FluentRouter::take_metrics_router()` hands it out for self-served routers.
+  `axum_conf::testing::LocalMetrics` installs a thread-local recorder and
+  `FluentRouter::with_metrics_handle` serves `/metrics` from it, so tests can enable metrics
+  without the global recorder.
 - **Middleware position hooks.** `FluentRouter::with_middleware_at(slot, layer)` and
   `with_middleware_fn_at(slot, fn)` insert application layers at a named `MiddlewareSlot`
   (`AfterAuth`, `AfterSession`, `BeforeSession`, `InsideRequestSpan`, `Edge`) when

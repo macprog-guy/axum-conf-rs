@@ -286,11 +286,7 @@ where
     where
         F: FnOnce(axum::Router<State>) -> axum::Router<State>,
     {
-        let sub = routes(axum::Router::new());
-        let auth_config = Arc::new(config.clone());
-        let secured = sub.route_layer(axum::middleware::from_fn(move |request, next| {
-            basic_auth::basic_auth_middleware(Arc::clone(&auth_config), false, request, next)
-        }));
+        let secured = with_basic_auth(routes(axum::Router::new()), config);
         self.inner = self.inner.merge(secured);
         self
     }
@@ -396,8 +392,11 @@ where
                 oidc.logout_route.clone(),
                 self.config.http.liveness_route.clone(),
                 self.config.http.readiness_route.clone(),
-                self.config.http.metrics_route.clone(),
             ];
+            // The metrics route is only on this router when it has no listener of its own.
+            if self.config.http.metrics_bind_addr.is_none() {
+                skip_paths.push(self.config.http.metrics_route.clone());
+            }
 
             // Also skip static file paths
             for dir in &self.config.http.directories {
@@ -453,4 +452,19 @@ where
             .route_layer(axum::middleware::from_fn(user_span::record_user_to_span));
         self
     }
+}
+
+/// Wraps every route of `router` in its own Basic Auth `route_layer`.
+#[cfg(feature = "basic-auth")]
+pub(crate) fn with_basic_auth<S>(
+    router: axum::Router<S>,
+    config: &crate::HttpBasicAuthConfig,
+) -> axum::Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let auth_config = Arc::new(config.clone());
+    router.route_layer(axum::middleware::from_fn(move |request, next| {
+        basic_auth::basic_auth_middleware(Arc::clone(&auth_config), false, request, next)
+    }))
 }

@@ -82,6 +82,9 @@ axum-prometheus = { version = "0.10", optional = true }
 # `default-features = false`: the type is ungated, and the exporter already
 # enables the features it needs, so we add no extra (e.g. radix_trie) crates.
 metrics-util = { version = "0.20", optional = true, default-features = false }
+# The `metrics` facade itself, for `testing::LocalMetrics` (thread-local recorder).
+# `^0.24` unifies with the version axum-prometheus records through.
+metrics = { version = "0.24", optional = true }
 tower_governor = { version = "0.8", optional = true }
 dashmap = { version = "6.2.1", optional = true }
 
@@ -238,7 +241,7 @@ basic-auth = ["dep:base64"]
 openapi = ["dep:utoipa", "dep:utoipa-scalar", "dep:serde_json"]
 
 # New middleware features - High Impact
-metrics = ["dep:axum-prometheus", "dep:metrics-util"]
+metrics = ["dep:axum-prometheus", "dep:metrics-util", "dep:metrics"]
 rate-limiting = ["dep:tower_governor"]
 security-headers = ["dep:axum-helmet", "dep:helmet-core"]
 deduplication = ["dep:dashmap"]

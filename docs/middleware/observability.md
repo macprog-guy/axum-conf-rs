@@ -147,6 +147,69 @@ Or via middleware:
 exclude = ["metrics"]
 ```
 
+### Histogram Buckets
+
+Every histogram recorded through the `metrics` facade (`metrics::histogram!`) renders as a true
+Prometheus histogram (`_bucket{le=…}`) using default buckets in seconds:
+`[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]`. The built-in response-body-size
+histogram gets byte-scale buckets (64 B to 16 MiB). Per-metric overrides still win.
+
+```toml
+[http]
+metrics_default_buckets = [0.001, 0.01, 0.1, 1.0]  # replace the default set
+# metrics_default_buckets = []                     # render as summaries (pre-0.9 output)
+
+[[http.metrics_buckets]]
+metric  = "queue_wait_seconds"
+buckets = [0.1, 1.0, 10.0, 60.0]
+```
+
+### A Separate Metrics Port
+
+Serve the scrape endpoint on its own listener so it is not exposed on the public port:
+
+```toml
+[http]
+bind_port = 8080
+metrics_bind_addr = "0.0.0.0:9090"
+```
+
+`start()` binds both listeners and drains them together on shutdown. The main port answers
+`404` for `/metrics`; `metrics_basic_auth` still applies on the metrics port. If you serve the
+router yourself with `into_inner()`, call `take_metrics_router()` first and bind it yourself.
+
+Restrict the port to your monitoring namespace with a `NetworkPolicy` (see
+[Kubernetes deployment](../kubernetes/deployment.md)).
+
+### Testing With Metrics
+
+The recorder is process-global, so tests used to turn metrics off. Use
+`axum_conf::testing::LocalMetrics` instead: it installs a recorder as the current thread's
+default (nothing global), and `with_metrics_handle` serves `/metrics` from it.
+
+```rust
+use axum_conf::{FluentRouter, testing::LocalMetrics};
+
+#[tokio::test] // the default current-thread runtime
+async fn records_requests() {
+    let mut config = test_config();
+    config.http.with_metrics = true;
+    let metrics = LocalMetrics::new(&config.http);
+
+    let app = FluentRouter::without_state(config)?
+        .route("/hello", get(hello))
+        .with_metrics_handle(metrics.handle())
+        .setup_middleware()
+        .await?
+        .into_inner();
+    // ... send requests with app.oneshot(...) ...
+    assert!(metrics.render().contains("http_requests_total"));
+}
+```
+
+Only metrics recorded on the test's thread are captured; tasks spawned onto other threads are
+not.
+
 ### Install the Recorder Up Front
 
 `Config::install_metrics()` installs the Prometheus recorder immediately and returns the
@@ -159,7 +222,8 @@ metrics::counter!("startup_total").increment(1);
 
 The recorder is installed once per process. `setup_metrics()` (and so `setup_middleware()`)
 reuses it, and any later call reuses it too. If a later call has different `metrics_buckets`,
-`metrics_global_labels`, `metrics_idle_timeout` or `metrics_upkeep_timeout`, a warning is logged
+`metrics_default_buckets`, `metrics_global_labels`, `metrics_idle_timeout` or
+`metrics_upkeep_timeout`, a warning is logged
 and the first call's settings stay in effect. It returns `None` when `with_metrics = false`, and
 must be called from within a Tokio runtime.
 
@@ -172,12 +236,14 @@ metadata:
   name: my-service
   annotations:
     prometheus.io/scrape: "true"
-    prometheus.io/port: "8080"
+    prometheus.io/port: "9090"   # metrics_bind_addr's port, or the main port without it
     prometheus.io/path: "/metrics"
 spec:
   ports:
   - port: 8080
     name: http
+  - port: 9090
+    name: metrics
 ```
 
 ## Request ID

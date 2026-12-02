@@ -247,12 +247,39 @@ where
     /// router.setup_middleware().await?.start().await
     /// # }
     /// ```
-    pub async fn start(self) -> Result<()>
+    pub async fn start(
+        #[cfg_attr(not(feature = "metrics"), allow(unused_mut))] mut self,
+    ) -> Result<()>
     where
         State: Clone + Send + Sync + 'static,
     {
         let bind_addr = self.config.http.full_bind_addr();
         let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+
+        // The separate metrics listener (`[http] metrics_bind_addr`), shut down
+        // with the main server and aborted if `start` returns early.
+        #[cfg(feature = "metrics")]
+        let _metrics_server = match (
+            self.metrics.router.take(),
+            self.config.http.metrics_socket_addr()?,
+        ) {
+            (Some(metrics_router), Some(metrics_addr)) => {
+                let metrics_listener = tokio::net::TcpListener::bind(metrics_addr).await?;
+                tracing::info!("Metrics bound to {}", metrics_addr);
+                let token = self.shutdown_notifier.cancellation_token();
+                Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+                    async move {
+                        if let Err(error) = axum::serve(metrics_listener, metrics_router)
+                            .with_graceful_shutdown(token.cancelled_owned())
+                            .await
+                        {
+                            tracing::error!(%error, "metrics listener failed");
+                        }
+                    },
+                )))
+            }
+            _ => None,
+        };
 
         tracing::info!("Bound to {}", &bind_addr);
         tracing::info!("Waiting for connections");

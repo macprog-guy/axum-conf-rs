@@ -118,6 +118,19 @@ pub struct FluentRouter<State = ()> {
     pub(crate) otel_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
     /// Application layers registered with `with_middleware_at`.
     pub(crate) hooks: super::hooks::Hooks<State>,
+    /// Injected recorder handle and the separate metrics listener's router.
+    #[cfg(feature = "metrics")]
+    pub(crate) metrics: MetricsParts,
+}
+
+/// Metrics state carried by [`FluentRouter`].
+#[cfg(feature = "metrics")]
+#[derive(Default)]
+pub(crate) struct MetricsParts {
+    /// A handle injected with `with_metrics_handle` (not installed globally).
+    pub(crate) handle: Option<axum_prometheus::metrics_exporter_prometheus::PrometheusHandle>,
+    /// The router for `metrics_bind_addr`, served by `start`.
+    pub(crate) router: Option<Router>,
 }
 
 impl FluentRouter {
@@ -247,6 +260,8 @@ where
             #[cfg(feature = "opentelemetry")]
             otel_provider: None,
             hooks: super::hooks::Hooks::default(),
+            #[cfg(feature = "metrics")]
+            metrics: MetricsParts::default(),
         };
 
         // Note: fallback static files are wired by `setup_middleware`, which must

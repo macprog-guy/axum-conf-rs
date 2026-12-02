@@ -292,6 +292,10 @@ mod utils;
 #[cfg_attr(docsrs, doc(cfg(feature = "session")))]
 pub mod session;
 
+#[cfg(feature = "metrics")]
+#[cfg_attr(docsrs, doc(cfg(feature = "metrics")))]
+pub mod testing;
+
 #[cfg(feature = "circuit-breaker")]
 #[cfg_attr(docsrs, doc(cfg(feature = "circuit-breaker")))]
 pub mod circuit_breaker;

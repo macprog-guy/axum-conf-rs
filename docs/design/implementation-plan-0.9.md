@@ -1,6 +1,6 @@
 # Implementation plan: hardening and extensibility (0.8.5 → 0.9.x)
 
-Status: accepted (open questions resolved with the recommended defaults) · Written 2026-12-02 against `0.8.4` (`2a2cde0`)
+Status: implemented on branch `feat/0.9-hardening` (one commit per phase; see Implementation notes) · Written 2026-12-02 against `0.8.4` (`2a2cde0`)
 
 This plan covers nine requested changes, grouped into seven phases. Phases are ordered by
 risk and dependency. Small security fixes ship first. Shared building blocks (the session
@@ -563,3 +563,37 @@ The open questions were resolved in favour of the recommended defaults:
 6. **Rejection status for allowed hosts:** `400 Bad Request`.
 7. **Return URL:** passed as `?return_to=` on the login redirect, not stored in the session
    (Phase 4c).
+
+## Implementation notes
+
+Where the implementation differs from the plan above, or found more:
+
+- **Release shape.** All phases landed on one branch under CHANGELOG `[Unreleased]`, rather
+  than Phase 1 shipping separately as 0.8.5. The version in `Cargo.toml` is unchanged.
+- **Phase 3 found a bug.** `HttpConfig::middleware` was `#[serde(flatten)]`ed, so the documented
+  `[http.middleware] exclude = [...]` table was silently ignored. It is now a plain table, and the
+  old `Include`/`Exclude` keys under `[http]` still load with a deprecation warning. Unknown keys
+  are not detected inside `[[http.directories]]` or `[http.session_store]` (serde `flatten` and
+  internal tagging hide them). "Did you mean" suggestions cover the root and one level into a
+  section.
+- **Phase 4.** The anonymous-record cap is `[http] session_max_anonymous`, not a field of
+  `[http.session_store]`, so `SessionStoreConfig::Memory` keeps its shape. It defaults to 10 000
+  only when the OIDC auth code flow is enabled: without OIDC every session lacks the marker
+  (a shopping cart, for example) and must not be evicted. For the same reason the anonymous TTL
+  is applied only to the session the login route creates.
+- **Phase 5 found a bug.** The span's `user` field was never recorded for route-layer auth.
+  `setup_user_span` is now the innermost `route_layer`, and it records on the request span
+  captured by the logging layer, because inside the session layer `Span::current()` is
+  tower-sessions' `call` span.
+- **Phase 6.** `LocalMetrics` lives in `axum_conf::testing` under the `metrics` feature (no
+  separate `test-util` feature) and leaks one small recorder per instance to get a `'static`
+  guard.
+- **Phase 7.** When no peer address is available, rate limiting still fails as before rather
+  than skipping. The optional `retry:` hint before a stream ends was not added. The stream
+  cutoff is tested at the layer level and through the full stack via the shutdown notifier,
+  not with a real `start()` plus a signal.
+- **Not run in development:** the Keycloak-backed integration tests (`oidc_tests`,
+  `oidc_code_flow_tests`). The sandbox could not pull `quay.io/keycloak/keycloak` (HTTP 403).
+  Every other unit, doc, and integration test, including the Postgres and Redis containers,
+  passes.
+

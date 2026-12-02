@@ -62,8 +62,11 @@
 //!
 //!
 mod http;
+mod load;
 mod logging;
 pub mod placeholders;
+
+pub use load::{AppSection, LoadOptions, UnknownKey, UnknownKeys};
 
 #[cfg(feature = "postgres")]
 mod database;
@@ -301,6 +304,33 @@ where
     /// [`placeholders::PlaceholderErrors`] for placeholder problems.
     pub fn from_toml(toml_str: &str) -> Result<Config<T>> {
         toml_str.parse()
+    }
+
+    /// Parses a TOML configuration string with [`LoadOptions`]: strict mode
+    /// (reject unknown keys, with "did you mean" suggestions) and/or the
+    /// application config in its own table.
+    ///
+    /// # Errors
+    ///
+    /// As [`Config::from_toml`]; in strict mode also a configuration error whose
+    /// source is an [`UnknownKeys`] listing every unknown key.
+    pub fn from_toml_with(toml_str: &str, options: &LoadOptions) -> Result<Config<T>> {
+        // A single substitution pass: values are never expanded a second time.
+        let text = placeholders::substitute(toml_str, placeholders::env_resolver)?;
+        Ok(Self::parse_substituted(&text, options)?)
+    }
+
+    /// Like [`Config::from_toml_file`], loading with [`LoadOptions`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Config::from_toml_file`] and [`Config::from_toml_with`].
+    pub fn from_toml_file_with(env: impl AsRef<str>, options: &LoadOptions) -> Result<Config<T>> {
+        let env = env.as_ref();
+        let text = fs::read_to_string(format!("config/{env}.toml"))?;
+        let mut config = Self::from_toml_with(&text, options)?;
+        config.is_production = is_production_env(env);
+        Ok(config)
     }
 
     /// Overrides whether the service is treated as running in production.
@@ -725,8 +755,8 @@ pub enum StructureCheck {
     /// example a duration field checked with `"x"`). Give the placeholder a
     /// default, or a type annotation, to make the check conclusive.
     Unverifiable {
-        /// 1-based line of the failure.
-        line: usize,
+        /// 1-based line of the failure, when known.
+        line: Option<usize>,
         /// The deserialization error.
         message: String,
     },
@@ -764,18 +794,28 @@ where
     /// assert_eq!(report.structure, StructureCheck::Valid); // ...but the shape is right
     /// ```
     pub fn check_toml(text: &str, resolver: impl Fn(&str) -> Option<String>) -> CheckReport {
+        Self::check_toml_with(text, resolver, &LoadOptions::default())
+    }
+
+    /// Like [`Config::check_toml`], loading with `options`. With
+    /// [`LoadOptions::strict`], unknown keys make the structure
+    /// [`StructureCheck::Invalid`] (they do not depend on any value).
+    pub fn check_toml_with(
+        text: &str,
+        resolver: impl Fn(&str) -> Option<String>,
+        options: &LoadOptions,
+    ) -> CheckReport {
         let report = placeholders::dry_run(text, &resolver);
 
         let structure = if report.is_ok() {
             match placeholders::substitute(text, &resolver) {
-                Ok(substituted) => match toml::from_str::<Config<T>>(&substituted) {
+                Ok(substituted) => match Self::parse_substituted(&substituted, options) {
                     Ok(config) => match config.validate() {
                         Ok(()) => StructureCheck::Valid,
                         Err(e) => StructureCheck::Invalid(e.to_string()),
                     },
-                    // Real values may hold secrets, so report the error without
-                    // the source excerpt toml's Display would include.
-                    Err(e) => StructureCheck::Invalid(e.message().to_string()),
+                    // Real values may hold secrets: no source excerpts.
+                    Err(e) => StructureCheck::Invalid(e.safe_message()),
                 },
                 Err(e) => StructureCheck::Invalid(e.to_string()),
             }
@@ -783,27 +823,12 @@ where
             match placeholders::substitute_sentinels(text) {
                 // Malformed or key-position placeholders: already in the report.
                 Err(e) => StructureCheck::Invalid(e.to_string()),
-                Ok(substituted) => match toml::from_str::<Config<T>>(&substituted) {
+                Ok(substituted) => match Self::parse_substituted(&substituted, options) {
                     Ok(_) => StructureCheck::Valid,
-                    Err(e) => {
-                        // Stand-ins never add newlines, so lines line up with `text`.
-                        let line = e
-                            .span()
-                            .map(|span| substituted[..span.start].matches('\n').count() + 1);
-                        let stand_in_on_line = line.is_some_and(|line| {
-                            report
-                                .entries
-                                .iter()
-                                .any(|entry| entry.placeholder.line == line)
-                        });
-                        match line {
-                            Some(line) if stand_in_on_line => StructureCheck::Unverifiable {
-                                line,
-                                message: e.message().to_string(),
-                            },
-                            _ => StructureCheck::Invalid(e.message().to_string()),
-                        }
+                    Err(load::LoadError::UnknownKeys(keys)) => {
+                        StructureCheck::Invalid(keys.to_string())
                     }
+                    Err(err) => Self::classify_stand_in_error(&substituted, &report, err, options),
                 },
             }
         };
@@ -812,6 +837,76 @@ where
             placeholders: report,
             structure,
         }
+    }
+
+    /// Decides whether a structural error seen with stand-in values is real or
+    /// may be caused by a stand-in.
+    fn classify_stand_in_error(
+        substituted: &str,
+        report: &placeholders::DryRunReport,
+        err: load::LoadError,
+        options: &LoadOptions,
+    ) -> StructureCheck {
+        // Section-by-section loading has no source spans; with the app config at
+        // the root the plain loader reports the same value errors with spans.
+        let message = err.safe_message();
+        let toml_err = match err {
+            load::LoadError::Toml(e) => Some(e),
+            load::LoadError::Section(_) if options.app_section == AppSection::Root => {
+                toml::from_str::<Config<T>>(substituted).err()
+            }
+            _ => None,
+        };
+        let Some(e) = toml_err else {
+            return if report.entries.is_empty() {
+                StructureCheck::Invalid(message)
+            } else {
+                StructureCheck::Unverifiable {
+                    line: None,
+                    message,
+                }
+            };
+        };
+        // Stand-ins never add newlines, so lines line up with the original text.
+        let line = e
+            .span()
+            .map(|span| substituted[..span.start].matches('\n').count() + 1);
+        let stand_in_on_line = line.is_some_and(|line| {
+            report
+                .entries
+                .iter()
+                .any(|entry| entry.placeholder.line == line)
+        });
+        if stand_in_on_line {
+            StructureCheck::Unverifiable {
+                line,
+                message: e.message().to_string(),
+            }
+        } else {
+            StructureCheck::Invalid(e.message().to_string())
+        }
+    }
+
+    /// Parses already-substituted TOML with `options`.
+    fn parse_substituted(
+        text: &str,
+        options: &LoadOptions,
+    ) -> std::result::Result<Config<T>, load::LoadError> {
+        if !options.is_default() {
+            return load::load_sectioned(text, options);
+        }
+        // The pre-0.9 middleware form (`Include`/`Exclude` directly under
+        // [http]) is rewritten into [http.middleware] before the plain,
+        // span-preserving parse.
+        if (text.contains("Include") || text.contains("Exclude"))
+            && let Ok(mut root) = toml::from_str::<toml::Table>(text)
+            && load::migrate_legacy_middleware(&mut root)
+        {
+            let rewritten =
+                toml::to_string(&root).map_err(|e| load::LoadError::Section(e.to_string()))?;
+            return toml::from_str(&rewritten).map_err(load::LoadError::Toml);
+        }
+        toml::from_str(text).map_err(load::LoadError::Toml)
     }
 }
 
@@ -827,9 +922,7 @@ where
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
         // A single substitution pass: values are never expanded a second time.
-        let config_file = placeholders::substitute(s, placeholders::env_resolver)?;
-        let config = toml::from_str::<Config<T>>(&config_file)?;
-        Ok(config)
+        Config::from_toml_with(s, &LoadOptions::default())
     }
 }
 
@@ -941,7 +1034,7 @@ mod tests {
         assert!(
             matches!(
                 report.structure,
-                StructureCheck::Unverifiable { line: 3, .. }
+                StructureCheck::Unverifiable { line: Some(3), .. }
             ),
             "{report:?}"
         );
@@ -962,6 +1055,74 @@ mod tests {
         let report = Config::<()>::check_toml(text, |_| Some("SECRET".into()));
         assert!(matches!(report.structure, StructureCheck::Invalid(_)));
         assert!(!format!("{report:?}").contains("SECRET"), "{report:?}");
+    }
+
+    #[test]
+    fn test_documented_middleware_table_is_honoured() {
+        // Before 0.9 `[http.middleware]` was silently ignored (the field was flattened).
+        let config: Config = Config::from_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\n[http.middleware]\nexclude = [\"rate-limiting\"]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            config.http.middleware,
+            Some(HttpMiddlewareConfig::Exclude(ref v)) if v == &[HttpMiddleware::RateLimiting]
+        ));
+        let config: Config = Config::from_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\n[http.middleware]\ninclude = [\"logging\"]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            config.http.middleware,
+            Some(HttpMiddlewareConfig::Include(_))
+        ));
+    }
+
+    #[test]
+    fn test_legacy_middleware_form_still_loads() {
+        let config: Config = Config::from_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nExclude = [\"rate-limiting\"]\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            config.http.middleware,
+            Some(HttpMiddlewareConfig::Exclude(ref v)) if v == &[HttpMiddleware::RateLimiting]
+        ));
+    }
+
+    #[test]
+    fn test_from_toml_with_strict_rejects_typos() {
+        let err = Config::<()>::from_toml_with(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_prot = 80\n",
+            &LoadOptions::strict(),
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Configuration);
+        assert!(
+            err.to_string()
+                .contains("http.bind_prot (did you mean `bind_port`?)")
+        );
+        // The lenient default still ignores it.
+        assert!(
+            Config::<()>::from_toml("[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_prot = 80\n")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_check_toml_with_strict_reports_unknown_keys_without_env() {
+        let text = "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = {{ PORT:int }}\nbind_prot = 1\n";
+        let report = Config::<()>::check_toml_with(text, |_| None, &LoadOptions::strict());
+        match &report.structure {
+            StructureCheck::Invalid(message) => assert!(message.contains("bind_prot"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        let report = Config::<()>::check_toml_with(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = {{ PORT:int }}\n",
+            |_| None,
+            &LoadOptions::strict(),
+        );
+        assert_eq!(report.structure, StructureCheck::Valid);
     }
 
     #[test]

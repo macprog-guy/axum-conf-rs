@@ -48,6 +48,8 @@ humantime-serde = "1.1"
 # CIDR matching for the trusted-proxy allow-list (proxy-OIDC header gating).
 ipnet = { version = "2", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
+# Reports keys that deserialization ignored, for strict config loading.
+serde_ignored = "0.1"
 subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["full"] }

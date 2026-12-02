@@ -27,10 +27,13 @@ use serde::Deserialize;
 /// include = ["logging", "cors", "liveness", "readiness"]
 /// ```
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum HttpMiddlewareConfig {
     /// Only enable the middleware in this list. All others will be disabled.
+    #[serde(alias = "Include")]
     Include(Vec<HttpMiddleware>),
     /// Enable all middleware except those in this list.
+    #[serde(alias = "Exclude")]
     Exclude(Vec<HttpMiddleware>),
 }
 

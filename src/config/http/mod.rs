@@ -370,8 +370,19 @@ pub struct HttpConfig {
     )]
     pub shutdown_timeout: Duration,
 
-    /// Middleware include/exclude configuration (flattened from `[http.middleware]`).
-    #[serde(flatten)]
+    /// Middleware include/exclude configuration, from `[http.middleware]`:
+    ///
+    /// ```toml
+    /// [http.middleware]
+    /// exclude = ["rate-limiting"]   # or: include = [...]
+    /// ```
+    ///
+    /// Before 0.9 this field was `#[serde(flatten)]`ed, so the documented
+    /// `[http.middleware]` table was silently ignored and only `Include = [...]` /
+    /// `Exclude = [...]` directly under `[http]` worked. That legacy form is still
+    /// accepted when loading through [`Config`](crate::Config), with a deprecation
+    /// warning.
+    #[serde(default)]
     pub middleware: Option<HttpMiddlewareConfig>,
 }
 

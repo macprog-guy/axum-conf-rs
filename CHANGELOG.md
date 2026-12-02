@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warning; it will be removed in 0.10.
 - Placeholders in a bare (unquoted) position must now resolve to a single TOML scalar.
 
+### Fixed
+- **`[http.middleware]` was silently ignored.** The field was `#[serde(flatten)]`ed, so the
+  documented `[http.middleware] exclude = [...]` / `include = [...]` table had no effect; only an
+  undocumented `Exclude = [...]` directly under `[http]` worked. The documented form now works.
+  The old form is still accepted when loading through `Config`, with a deprecation warning.
+
 ### Security
 - **Placeholder values can no longer inject TOML.** A newline in the value of a placeholder
   inside a comment ended the comment and injected keys; a `"` or newline inside a string broke
@@ -38,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `placeholders(text)` (scan), `substitute(text, resolver)`, `dry_run(text, resolver)`
   (statuses, never values), and `Config::check_toml(text, resolver)` which also checks the
   document's structure, using type-correct stand-ins when values are unavailable (for CI).
+- **Strict config loading.** `Config::from_toml_with` / `from_toml_file_with` take
+  `LoadOptions`: `strict` rejects unknown keys anywhere in the document (each section is
+  deserialized on its own and ignored keys are collected), reported together with "did you
+  mean" suggestions and a hint when a section's feature is compiled out. `AppSection::Table("app")`
+  moves the application config into its own table, where `#[serde(deny_unknown_fields)]`
+  works. Off by default. `Config::check_toml_with` adds the same check to dry runs.
 - **`axum_conf::session` module** (`session` feature) exposing the authenticated-session marker:
   `AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`, now a stable contract),
   `is_authenticated(&Record)` for `SessionStore` implementations, and

@@ -308,12 +308,12 @@ pub use config::DatabaseConfig;
 pub use config::OpenTelemetryConfig;
 pub use config::placeholders;
 pub use config::{
-    AllRoles, AnyRole, ApplicationRole, ApplicationRoles, AuthMethod, AuthenticatedIdentity, Byte,
-    CheckReport, Config, CorsHeader, CorsMethod, HttpConfig, HttpCorsConfig,
-    HttpDeduplicationConfig, HttpMiddleware, HttpMiddlewareConfig, HttpProxyOidcConfig,
-    HttpXFrameConfig, LogFormat, LogQuery, LoggingConfig, MetricBucketsConfig, MetricMatch,
-    SharedIdentity, StaticDirConfig, StaticDirRoute, StructureCheck, TracingBase, WithRole,
-    XFrameOptions,
+    AllRoles, AnyRole, AppSection, ApplicationRole, ApplicationRoles, AuthMethod,
+    AuthenticatedIdentity, Byte, CheckReport, Config, CorsHeader, CorsMethod, HttpConfig,
+    HttpCorsConfig, HttpDeduplicationConfig, HttpMiddleware, HttpMiddlewareConfig,
+    HttpProxyOidcConfig, HttpXFrameConfig, LoadOptions, LogFormat, LogQuery, LoggingConfig,
+    MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig, StaticDirRoute,
+    StructureCheck, TracingBase, UnknownKey, UnknownKeys, WithRole, XFrameOptions,
 };
 #[cfg(feature = "keycloak")]
 pub use config::{AuthRoutes, HttpOidcConfig};

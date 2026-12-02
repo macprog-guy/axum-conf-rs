@@ -35,13 +35,15 @@ mod auth;
 mod builder;
 mod control;
 mod features;
-mod observability;
+mod hooks;
+pub(crate) mod observability;
 mod readiness;
 mod request;
 mod router;
 mod shutdown;
 
 // Re-export FluentRouter - the main public type
+pub use hooks::MiddlewareSlot;
 pub use router::FluentRouter;
 
 // Re-export the application readiness hook types

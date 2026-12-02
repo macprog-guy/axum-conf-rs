@@ -116,6 +116,8 @@ pub struct FluentRouter<State = ()> {
     /// Retained OpenTelemetry tracer provider, flushed during graceful shutdown.
     #[cfg(feature = "opentelemetry")]
     pub(crate) otel_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
+    /// Application layers registered with `with_middleware_at`.
+    pub(crate) hooks: super::hooks::Hooks<State>,
 }
 
 impl FluentRouter {
@@ -244,6 +246,7 @@ where
             circuit_breaker_registry,
             #[cfg(feature = "opentelemetry")]
             otel_provider: None,
+            hooks: super::hooks::Hooks::default(),
         };
 
         // Note: fallback static files are wired by `setup_middleware`, which must

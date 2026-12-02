@@ -21,7 +21,15 @@ pub(crate) async fn record_user_to_span(request: Request<Body>, next: Next) -> R
             .preferred_username
             .as_deref()
             .unwrap_or(identity.user.as_str());
-        tracing::Span::current().record("user", user);
+        // Record on the request span itself: `Span::current()` may be a child
+        // span (e.g. the session layer's `call` span) that has no `user` field.
+        match request
+            .extensions()
+            .get::<super::observability::RequestSpan>()
+        {
+            Some(span) => span.0.record("user", tracing::field::display(user)),
+            None => tracing::Span::current().record("user", tracing::field::display(user)),
+        };
     }
 
     next.run(request).await

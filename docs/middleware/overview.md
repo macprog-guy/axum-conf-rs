@@ -423,6 +423,49 @@ fallback = true
 - Check browser DevTools Network tab for Cache-Control header
 - Clear browser cache for testing
 
+## Inserting Your Own Middleware
+
+To add a layer at a specific depth without giving up `setup_middleware()`, register it at a
+named `MiddlewareSlot` **before** calling `setup_middleware()`. Each slot's guarantees are a
+public contract, even if the built-in order changes:
+
+| Slot | Runs | Can rely on |
+| --- | --- | --- |
+| `AfterAuth` | innermost (`route_layer`) | `AuthenticatedIdentity` resolved, login redirect done, session, request id, request span |
+| `AfterSession` | inside the session layer | session (identity **not** resolved yet), request id, request span |
+| `BeforeSession` | outside the session layer | request shaping done (body limits, decompression, ...), request id, request span |
+| `InsideRequestSpan` | inside the logging layer | events carry the `http_request` span fields; request id |
+| `Edge` | just inside request id | request id; nothing else (no rate limit, timeout, or logging yet) |
+
+```rust
+use axum::{extract::Request, middleware::Next, response::{IntoResponse, Response}};
+use axum_conf::{AuthenticatedIdentity, FluentRouter, MiddlewareSlot};
+use http::StatusCode;
+
+async fn require_identity(request: Request, next: Next) -> Response {
+    // AfterAuth: authentication has already run.
+    if request.extensions().get::<std::sync::Arc<AuthenticatedIdentity>>().is_none()
+        && request.extensions().get::<AuthenticatedIdentity>().is_none()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
+
+let router = FluentRouter::without_state(config)?
+    .route("/admin", get(admin))
+    .with_middleware_fn_at(MiddlewareSlot::AfterAuth, require_identity)
+    .with_middleware_at(MiddlewareSlot::Edge, my_tower_layer)
+    .setup_middleware()
+    .await?;
+```
+
+- Every slot is inside panic recovery: a panic in a hook becomes a `500`.
+- Several layers in one slot apply in registration order; the first registered is innermost.
+- `AfterAuth` is a `route_layer`: it covers only routes added before `setup_middleware()`.
+- A hook registered after `setup_middleware()` is ignored with a warning.
+- When composing the stack by hand, call `apply_middleware_hooks(slot)` where you want a slot.
+
 ## Manual Middleware Setup
 
 For complete control, call individual `setup_*` methods:

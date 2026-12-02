@@ -20,6 +20,23 @@ use {
     tracing_opentelemetry::OpenTelemetrySpanExt,
 };
 
+/// The `http_request` span created by the logging layer, stored in the request
+/// extensions so inner middleware can record fields on it even when another
+/// layer (for example the session layer's `call` span) has entered a child span.
+#[derive(Clone, Debug)]
+pub(crate) struct RequestSpan(pub(crate) tracing::Span);
+
+/// Stores the current (`http_request`) span in the request extensions.
+async fn capture_request_span(
+    mut request: Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    request
+        .extensions_mut()
+        .insert(RequestSpan(tracing::Span::current()));
+    next.run(request).await
+}
+
 /// Configures a Prometheus builder from the customized metrics settings.
 ///
 /// Replicates `axum-prometheus`'s default handle exactly for the built-in HTTP
@@ -432,6 +449,8 @@ where
         tracing::trace!(?log_query, "Logging middleware enabled");
         self.inner = self
             .inner
+            // Inner to the trace layer, so it captures the `http_request` span.
+            .layer(axum::middleware::from_fn(capture_request_span))
             .layer(
                 TowerHTTPLayer::new_for_http().make_span_with(move |request: &Request<Body>| {
                     let request_id = request

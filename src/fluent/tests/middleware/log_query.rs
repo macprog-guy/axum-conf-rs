@@ -47,6 +47,9 @@ async fn logs_for(uri: &str, log_query: LogQuery) -> String {
         .finish();
     // Current-thread runtime: the thread-local default covers the whole request.
     let _guard = tracing::subscriber::set_default(subscriber);
+    // Callsite interest is cached process-wide; other tests running without a
+    // subscriber can leave this test's spans disabled unless it is rebuilt.
+    tracing::callsite::rebuild_interest_cache();
 
     let mut config = Config::new();
     config.logging.log_query = log_query;

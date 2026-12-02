@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The in-memory session store is now bounded (see Added).
 
 ### Fixed
+- **The `user` field of the `http_request` span was never recorded** for Basic Auth, bearer
+  OIDC, or proxy authentication: the recorder was a plain layer that ran before those
+  `route_layer`s, and it recorded on the current span, which inside the session layer is a
+  child span without a `user` field. It is now the innermost `route_layer` (position 3) and
+  records on the request span directly. If you compose the stack by hand, call
+  `setup_user_span()` before the auth `setup_*` methods.
 - **`[http.middleware]` was silently ignored.** The field was `#[serde(flatten)]`ed, so the
   documented `[http.middleware] exclude = [...]` / `include = [...]` table had no effect; only an
   undocumented `Exclude = [...]` directly under `[http]` worked. The documented form now works.
@@ -63,6 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anonymous records (`[http] session_max_anonymous`; default 10 000 with the OIDC auth code
   flow, unlimited otherwise), evicting the anonymous record closest to expiry. Authenticated
   sessions are never evicted.
+- **Middleware position hooks.** `FluentRouter::with_middleware_at(slot, layer)` and
+  `with_middleware_fn_at(slot, fn)` insert application layers at a named `MiddlewareSlot`
+  (`AfterAuth`, `AfterSession`, `BeforeSession`, `InsideRequestSpan`, `Edge`) when
+  `setup_middleware()` builds the stack, instead of outside everything with `.layer()`. Each
+  slot's guarantees are documented and tested. `apply_middleware_hooks(slot)` supports
+  hand-composed stacks. The slots appear in the generated middleware-order table.
 - **`axum_conf::session` module** (`session` feature) exposing the authenticated-session marker:
   `AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`, now a stable contract),
   `is_authenticated(&Record)` for `SessionStore` implementations, and

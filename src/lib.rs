@@ -324,7 +324,7 @@ pub use config::{CircuitBreakerConfig, CircuitBreakerTargetConfig};
 #[cfg(feature = "session")]
 pub use config::{SameSiteConfig, SessionStoreConfig};
 pub use error::{Error, ErrorKind, ErrorResponse};
-pub use fluent::{FluentRouter, Readiness, ShutdownNotifier, ShutdownPhase};
+pub use fluent::{FluentRouter, MiddlewareSlot, Readiness, ShutdownNotifier, ShutdownPhase};
 #[cfg(feature = "session")]
 pub use tower_sessions::Session;
 pub use utils::{ApiVersion, Sensitive};

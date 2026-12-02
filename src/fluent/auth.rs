@@ -433,12 +433,24 @@ where
     ///
     /// For unauthenticated requests (e.g., health endpoints), the `user`
     /// field remains empty and won't appear in log output.
+    ///
+    /// This is a `route_layer`: when composing the stack by hand, call it
+    /// **before** the authentication `setup_*` methods (so it is inner to them),
+    /// and it covers only routes added before it.
     #[must_use]
     pub fn setup_user_span(mut self) -> Self {
+        // `route_layer` panics on a router without routes; nothing to record then.
+        if !self.inner.has_routes() {
+            return self;
+        }
         tracing::trace!("UserSpan middleware enabled");
+        // A `route_layer` added before the authentication `route_layer`s is
+        // inner to all of them, so it runs after every method has resolved the
+        // identity. (Before 0.9 this was a plain `layer` added after them, which
+        // ran first and never saw a Basic Auth, bearer, or proxy identity.)
         self.inner = self
             .inner
-            .layer(axum::middleware::from_fn(user_span::record_user_to_span));
+            .route_layer(axum::middleware::from_fn(user_span::record_user_to_span));
         self
     }
 }

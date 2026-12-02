@@ -7,10 +7,12 @@
 //! - Constructed programmatically via the builder methods on `Config`
 //!
 //! In both TOML-based methods, environment variables can be referenced in the TOML
-//! using the {{ VAR_NAME }} syntax, and they will be substituted with the corresponding
-//! environment variable value. This is done via the `replace_handlebars_with_env`
-//! function and prevents sensitive information from being stored directly in the
-//! TOML files.
+//! using the `{{ VAR_NAME }}` syntax, and they will be substituted with the corresponding
+//! environment variable value. This keeps sensitive information out of the TOML files.
+//! Substitution understands TOML: placeholders in comments are skipped, values are
+//! escaped for the string they land in, unset variables are an error unless the
+//! placeholder has a default (`{{ VAR | "x" }}`) or is optional (`{{ VAR? }}`), and
+//! placeholders can be typed (`{{ PORT:int }}`). See the [`placeholders`] module.
 //!
 //! Configuration is split into logical sections, each represented by their own struct:
 //!
@@ -61,6 +63,7 @@
 //!
 mod http;
 mod logging;
+pub mod placeholders;
 
 #[cfg(feature = "postgres")]
 mod database;
@@ -96,7 +99,7 @@ use sqlx_postgres::{
 pub use byte_unit::Byte;
 
 use {
-    crate::{Error, Result, utils::replace_handlebars_with_env},
+    crate::{Error, Result},
     serde::{Deserialize, de::DeserializeOwned},
     std::{env, fs, str::FromStr, time::Duration},
     tracing_subscriber::{EnvFilter, Layer, Registry, layer::Layered},
@@ -289,8 +292,15 @@ where
     /// [`from_toml_file`]: Config::from_toml_file
     /// [`from_rust_env`]: Config::from_rust_env
     /// [`with_production`]: Config::with_production
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error listing **every** placeholder problem (unset
+    /// variables without a default, type mismatches, unsafe values, malformed
+    /// placeholders) or the TOML parse error. The error's source is a
+    /// [`placeholders::PlaceholderErrors`] for placeholder problems.
     pub fn from_toml(toml_str: &str) -> Result<Config<T>> {
-        replace_handlebars_with_env(toml_str).parse()
+        toml_str.parse()
     }
 
     /// Overrides whether the service is treated as running in production.
@@ -683,6 +693,128 @@ where
     }
 }
 
+/// The outcome of [`Config::check_toml`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CheckReport {
+    /// How every placeholder resolves against the resolver (no values included).
+    pub placeholders: placeholders::DryRunReport,
+    /// Whether the document has the shape `Config<T>` expects.
+    pub structure: StructureCheck,
+}
+
+impl CheckReport {
+    /// `true` when the file would load: every placeholder resolves and the
+    /// structure is valid.
+    #[must_use]
+    pub fn is_ok(&self) -> bool {
+        self.placeholders.is_ok() && self.structure == StructureCheck::Valid
+    }
+}
+
+/// The structural part of a [`CheckReport`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StructureCheck {
+    /// The document deserializes (and, when real values were available, validates).
+    Valid,
+    /// The document does not deserialize or validate; the message says why.
+    Invalid(String),
+    /// Deserialization failed on a line that holds a placeholder whose real value
+    /// was unavailable, so the failure may be caused by the stand-in value (for
+    /// example a duration field checked with `"x"`). Give the placeholder a
+    /// default, or a type annotation, to make the check conclusive.
+    Unverifiable {
+        /// 1-based line of the failure.
+        line: usize,
+        /// The deserialization error.
+        message: String,
+    },
+}
+
+impl<T> Config<T>
+where
+    T: DeserializeOwned + Clone + Default,
+{
+    /// Checks a configuration document without loading it, for tools such as a
+    /// `check-config` command or a CI step.
+    ///
+    /// Every placeholder is resolved with `resolver` (`None` = unset) and reported
+    /// in [`CheckReport::placeholders`]; values are never included. The structure
+    /// is then checked:
+    ///
+    /// - when every placeholder resolves, with the **real** values, followed by
+    ///   [`Config::validate`];
+    /// - otherwise with type-correct **stand-ins** (`0`, `0.0`, `false`, `"x"`, or
+    ///   the placeholder's default), so a file can be checked in CI with no
+    ///   environment at all. A failure on a line that holds such a stand-in is
+    ///   reported as [`StructureCheck::Unverifiable`].
+    ///
+    /// ```rust
+    /// use axum_conf::{Config, config::StructureCheck};
+    ///
+    /// let text = r#"
+    /// [http]
+    /// max_payload_size_bytes = "1KiB"
+    /// bind_port = {{ PORT:int }}
+    /// bind_addr = "{{ ADDR }}"
+    /// "#;
+    /// let report = Config::<()>::check_toml(text, |_| None);
+    /// assert!(!report.is_ok()); // PORT and ADDR are unset...
+    /// assert_eq!(report.structure, StructureCheck::Valid); // ...but the shape is right
+    /// ```
+    pub fn check_toml(text: &str, resolver: impl Fn(&str) -> Option<String>) -> CheckReport {
+        let report = placeholders::dry_run(text, &resolver);
+
+        let structure = if report.is_ok() {
+            match placeholders::substitute(text, &resolver) {
+                Ok(substituted) => match toml::from_str::<Config<T>>(&substituted) {
+                    Ok(config) => match config.validate() {
+                        Ok(()) => StructureCheck::Valid,
+                        Err(e) => StructureCheck::Invalid(e.to_string()),
+                    },
+                    // Real values may hold secrets, so report the error without
+                    // the source excerpt toml's Display would include.
+                    Err(e) => StructureCheck::Invalid(e.message().to_string()),
+                },
+                Err(e) => StructureCheck::Invalid(e.to_string()),
+            }
+        } else {
+            match placeholders::substitute_sentinels(text) {
+                // Malformed or key-position placeholders: already in the report.
+                Err(e) => StructureCheck::Invalid(e.to_string()),
+                Ok(substituted) => match toml::from_str::<Config<T>>(&substituted) {
+                    Ok(_) => StructureCheck::Valid,
+                    Err(e) => {
+                        // Stand-ins never add newlines, so lines line up with `text`.
+                        let line = e
+                            .span()
+                            .map(|span| substituted[..span.start].matches('\n').count() + 1);
+                        let stand_in_on_line = line.is_some_and(|line| {
+                            report
+                                .entries
+                                .iter()
+                                .any(|entry| entry.placeholder.line == line)
+                        });
+                        match line {
+                            Some(line) if stand_in_on_line => StructureCheck::Unverifiable {
+                                line,
+                                message: e.message().to_string(),
+                            },
+                            _ => StructureCheck::Invalid(e.message().to_string()),
+                        }
+                    }
+                },
+            }
+        };
+
+        CheckReport {
+            placeholders: report,
+            structure,
+        }
+    }
+}
+
 ///
 /// Parses a configuration string with references to environment variables
 /// into a Config struct by substituting the environment variables and then
@@ -694,7 +826,8 @@ where
 {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
-        let config_file = replace_handlebars_with_env(s);
+        // A single substitution pass: values are never expanded a second time.
+        let config_file = placeholders::substitute(s, placeholders::env_resolver)?;
         let config = toml::from_str::<Config<T>>(&config_file)?;
         Ok(config)
     }
@@ -707,67 +840,128 @@ mod tests {
     use crate::ErrorKind;
 
     #[test]
-    fn test_replace_handlebars_with_env_no_variables() {
-        let input = "This is a plain string with no variables";
-        let output = replace_handlebars_with_env(input);
-        assert_eq!(output, input);
-    }
-
-    #[test]
-    fn test_replace_handlebars_with_env_with_variables() {
+    fn test_from_toml_substitutes_env_vars_once() {
         unsafe {
-            env::set_var("TEST_VAR", "test_value");
-            env::set_var("ANOTHER_VAR", "another_value");
+            env::set_var("AXC_P2_ADDR", "{{ AXC_P2_OTHER }}");
+            env::set_var("AXC_P2_OTHER", "10.0.0.1");
+            env::set_var("AXC_P2_PORT", "8081");
         }
-        let input = "Database URL: {{ TEST_VAR }}, Host: {{ ANOTHER_VAR }}";
-        let output = replace_handlebars_with_env(input);
-        assert_eq!(output, "Database URL: test_value, Host: another_value");
-
+        let config: Config = Config::from_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_addr = \"{{ AXC_P2_ADDR }}\"\nbind_port = {{ AXC_P2_PORT:int }}\n",
+        )
+        .unwrap();
+        // The value is inserted literally, never expanded a second time.
+        assert_eq!(config.http.bind_addr, "{{ AXC_P2_OTHER }}");
+        assert_eq!(config.http.bind_port, 8081);
         unsafe {
-            env::remove_var("TEST_VAR");
-            env::remove_var("ANOTHER_VAR");
+            env::remove_var("AXC_P2_ADDR");
+            env::remove_var("AXC_P2_OTHER");
+            env::remove_var("AXC_P2_PORT");
         }
     }
 
     #[test]
-    fn test_replace_handlebars_with_env_missing_variable() {
+    fn test_from_toml_unset_variable_is_an_error() {
         unsafe {
-            env::remove_var("NONEXISTENT_VAR");
+            env::remove_var("AXC_P2_UNSET_A");
+            env::remove_var("AXC_P2_UNSET_B");
         }
-
-        let input = "Value: {{ NONEXISTENT_VAR }}";
-        let output = replace_handlebars_with_env(input);
-        assert_eq!(output, "Value: ");
+        let err = Config::<()>::from_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_addr = \"{{ AXC_P2_UNSET_A }}\"\nbind_port = {{ AXC_P2_UNSET_B }}\n",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Configuration);
+        let message = err.to_string();
+        assert!(message.contains("AXC_P2_UNSET_A"), "{message}");
+        assert!(message.contains("AXC_P2_UNSET_B"), "{message}");
     }
 
     #[test]
-    fn test_replace_handlebars_with_env_whitespace() {
+    fn test_from_toml_default_and_optional() {
         unsafe {
-            env::set_var("SPACED_VAR", "value");
+            env::remove_var("AXC_P2_DFLT");
+            env::remove_var("AXC_P2_OPT");
         }
-
-        let input = "{{SPACED_VAR}} {{ SPACED_VAR }} {{  SPACED_VAR  }}";
-        let output = replace_handlebars_with_env(input);
-        assert_eq!(output, "value value value");
-
-        unsafe {
-            env::remove_var("SPACED_VAR");
-        }
+        let config: Config = Config::from_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_addr = \"{{ AXC_P2_DFLT | \"127.0.0.2\" }}\"\nmetrics_route = \"/m{{ AXC_P2_OPT? }}\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.http.bind_addr, "127.0.0.2");
+        assert_eq!(config.http.metrics_route, "/m");
     }
 
     #[test]
-    fn test_replace_handlebars_with_env_multiple_occurrences() {
+    fn test_from_toml_comment_placeholder_is_ignored() {
         unsafe {
-            env::set_var("REPEATED_VAR", "repeated");
+            env::remove_var("AXC_P2_COMMENTED");
         }
+        // An unset variable in a comment is neither substituted nor an error.
+        let config: Config =
+            Config::from_toml("# bind_port = {{ AXC_P2_COMMENTED }}\n[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = 1234\n")
+                .unwrap();
+        assert_eq!(config.http.bind_port, 1234);
+    }
 
-        let input = "{{ REPEATED_VAR }} and {{ REPEATED_VAR }} again";
-        let output = replace_handlebars_with_env(input);
-        assert_eq!(output, "repeated and repeated again");
+    #[test]
+    fn test_check_toml_without_environment() {
+        let text = "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = {{ PORT:int }}\nbind_addr = \"{{ ADDR }}\"\n";
+        let report = Config::<()>::check_toml(text, |_| None);
+        assert!(!report.is_ok());
+        assert_eq!(report.placeholders.errors.missing().count(), 2);
+        assert_eq!(report.structure, StructureCheck::Valid);
+    }
 
-        unsafe {
-            env::remove_var("REPEATED_VAR");
-        }
+    #[test]
+    fn test_check_toml_with_environment_is_conclusive() {
+        let text = "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = {{ PORT:int }}\n";
+        let ok = Config::<()>::check_toml(text, |_| Some("8080".into()));
+        assert!(ok.is_ok(), "{ok:?}");
+        // 70000 is an integer but not a u16: a real structural error.
+        let bad = Config::<()>::check_toml(text, |_| Some("70000".into()));
+        assert!(
+            matches!(bad.structure, StructureCheck::Invalid(_)),
+            "{bad:?}"
+        );
+    }
+
+    #[test]
+    fn test_check_toml_reports_unknown_shape_and_unverifiable() {
+        // A real structural error away from any placeholder.
+        let report = Config::<()>::check_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = \"not a number\"\n",
+            |_| None,
+        );
+        assert!(matches!(report.structure, StructureCheck::Invalid(_)));
+
+        // A duration field checked with the "x" stand-in cannot be verified.
+        let report = Config::<()>::check_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nrequest_timeout = \"{{ TIMEOUT }}\"\n",
+            |_| None,
+        );
+        assert!(
+            matches!(
+                report.structure,
+                StructureCheck::Unverifiable { line: 3, .. }
+            ),
+            "{report:?}"
+        );
+        // A default makes it conclusive.
+        let report = Config::<()>::check_toml(
+            "[http]\nmax_payload_size_bytes = \"1KiB\"\nrequest_timeout = \"{{ TIMEOUT | \"5s\" }}\"\n",
+            |_| None,
+        );
+        assert!(report.is_ok(), "{report:?}");
+    }
+
+    #[test]
+    fn test_check_toml_never_reports_values() {
+        let text = "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_port = {{ PORT }}\n";
+        let report = Config::<()>::check_toml(text, |_| Some("SECRET".into()));
+        assert!(!format!("{report:?}").contains("SECRET"));
+        let text = "[http]\nmax_payload_size_bytes = \"1KiB\"\nbind_addr = {{ ADDR:str }}\nbind_port = \"oops\"\n";
+        let report = Config::<()>::check_toml(text, |_| Some("SECRET".into()));
+        assert!(matches!(report.structure, StructureCheck::Invalid(_)));
+        assert!(!format!("{report:?}").contains("SECRET"), "{report:?}");
     }
 
     #[test]

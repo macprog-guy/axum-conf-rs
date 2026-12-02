@@ -1,5 +1,5 @@
 [database]
-url = "{{ DATABASE_URL }}"
+url = "{{ DATABASE_URL | "postgres://test:test@localhost:5432/test" }}"
 max_pool_size = 2
 
 [http]

@@ -4,15 +4,14 @@
 //! This module provides:
 //! - [`Sensitive`] - A wrapper type for sensitive data that hides values in debug output
 //! - `RequestIdGenerator` - Generates or preserves request IDs for distributed tracing (internal)
-//! - `replace_handlebars_with_env` - Template substitution for environment variables (internal)
 //! - [`ApiVersion`] - API version extraction and management for versioned APIs
 //!
 
 use {
     http::{HeaderValue, Request},
-    regex::{Captures, Regex},
+    regex::Regex,
     serde::Deserialize,
-    std::{env, sync::LazyLock},
+    std::sync::LazyLock,
     tower_http::request_id::{MakeRequestId, RequestId},
     uuid::{ContextV7, Timestamp, Uuid},
     zeroize::{Zeroize, ZeroizeOnDrop},
@@ -25,12 +24,6 @@ fn compile_const_regex(pattern: &str) -> Regex {
     #[allow(clippy::expect_used)]
     Regex::new(pattern).expect("constant regex pattern is valid")
 }
-
-/// Regular expression pattern for matching handlebars-style environment variable references.
-/// Matches patterns like `{{ VAR_NAME }}` with optional whitespace around the variable name.
-/// Variable names must be uppercase letters, digits, or underscores (standard env var naming).
-static HANDLEBAR_REGEXP: LazyLock<Regex> =
-    LazyLock::new(|| compile_const_regex(r"\{\{\s*([A-Z0-9_]+)\s*\}\}"));
 
 /// A wrapper type for sensitive data that obscures the value in debug output
 /// and securely zeros memory when dropped.
@@ -229,72 +222,6 @@ fn is_valid_request_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b':'))
 }
 
-/// Replaces handlebars-style placeholders with environment variable values.
-///
-/// Searches through the input string for patterns like `{{ VAR_NAME }}` and replaces
-/// them with the corresponding environment variable value. Variable names are
-/// case-sensitive and must consist of uppercase letters, digits, or underscores.
-///
-/// Whitespace around the variable name is allowed: `{{VAR}}`, `{{ VAR }}`, and
-/// `{{  VAR  }}` are all valid and equivalent.
-///
-/// # Arguments
-///
-/// * `input` - A string slice containing the template text with placeholders
-///
-/// # Returns
-///
-/// A new `String` with all placeholders replaced by their environment variable values.
-/// If an environment variable is not set, it is replaced with an empty string.
-///
-/// # Examples
-///
-/// ```ignore
-/// // Internal helper (crate-private). Given `HOME=/home/user`:
-/// let result = replace_handlebars_with_env("Path: {{ HOME }}/config");
-/// assert_eq!(result, "Path: /home/user/config");
-///
-/// // Missing variables become empty strings:
-/// assert_eq!(replace_handlebars_with_env("Value: {{ MISSING_VAR }}"), "Value: ");
-/// ```
-///
-/// # Use Cases
-///
-/// This function is primarily used for:
-/// - **Configuration files**: Keep sensitive values out of TOML files
-/// - **Connection strings**: Inject credentials from environment
-/// - **Dynamic configuration**: Support different values per environment
-///
-/// # Pattern Details
-///
-/// The function uses a regular expression that matches:
-/// - Opening braces: `{{`
-/// - Optional whitespace: `\s*`
-/// - Variable name: `[A-Z0-9_]+` (uppercase alphanumeric and underscores)
-/// - Optional whitespace: `\s*`
-/// - Closing braces: `}}`
-///
-/// # Security Considerations
-///
-/// - Environment variables are NOT encrypted in memory
-/// - Substituted values appear in the returned string in plain text
-/// - Consider using [`Sensitive`] wrapper for secrets after substitution
-/// - Be cautious when logging or displaying the result
-pub(crate) fn replace_handlebars_with_env(input: &str) -> String {
-    HANDLEBAR_REGEXP
-        .replace_all(input, |caps: &Captures| {
-            let var_name = &caps[1];
-            env::var(var_name).unwrap_or_else(|_| {
-                tracing::warn!(
-                    variable = %var_name,
-                    "Environment variable not found, substituting with empty string"
-                );
-                String::new()
-            })
-        })
-        .to_string()
-}
-
 /// API version extracted from request headers or path.
 ///
 /// This type is used to track which version of the API a request is targeting.
@@ -429,104 +356,6 @@ mod tests {
         assert!(!is_valid_request_id("has space"));
         assert!(!is_valid_request_id("line\nbreak"));
         assert!(!is_valid_request_id("tab\there"));
-    }
-
-    // ========================================================================
-    // Property-based tests for replace_handlebars_with_env
-    // ========================================================================
-
-    proptest! {
-        /// Strings without handlebars patterns should pass through unchanged
-        #[test]
-        fn handlebars_no_pattern_unchanged(s in "[^{}]*") {
-            // Input without any braces should be unchanged
-            let result = replace_handlebars_with_env(&s);
-            prop_assert_eq!(result, s);
-        }
-
-        /// The function should never panic on arbitrary input
-        #[test]
-        fn handlebars_never_panics(s in ".*") {
-            // Just verify it doesn't panic - we don't care about the result
-            let _ = replace_handlebars_with_env(&s);
-        }
-
-        /// Single braces should pass through unchanged
-        #[test]
-        fn handlebars_single_braces_unchanged(
-            prefix in "[^{}]*",
-            middle in "[^{}]*",
-            suffix in "[^{}]*"
-        ) {
-            let input = format!("{prefix}{{{middle}}}{suffix}");
-            let result = replace_handlebars_with_env(&input);
-            // Single braces aren't our pattern, should be unchanged
-            prop_assert_eq!(result, input);
-        }
-
-        /// Valid patterns with set env vars should be substituted
-        #[test]
-        fn handlebars_valid_pattern_substituted(
-            var_name in "[A-Z][A-Z0-9_]{0,10}",
-            var_value in "[a-zA-Z0-9_]{1,20}",
-            prefix in "[^{}]{0,10}",
-            suffix in "[^{}]{0,10}"
-        ) {
-            // Set up test env var with unique name to avoid conflicts
-            let test_var = format!("PROPTEST_{var_name}");
-            unsafe { std::env::set_var(&test_var, &var_value); }
-
-            let input = format!("{prefix}{{{{ {test_var} }}}}{suffix}");
-            let result = replace_handlebars_with_env(&input);
-            let expected = format!("{prefix}{var_value}{suffix}");
-
-            unsafe { std::env::remove_var(&test_var); }
-
-            prop_assert_eq!(result, expected);
-        }
-
-        /// Multiple patterns in one string should all be substituted
-        #[test]
-        fn handlebars_multiple_patterns(
-            var1 in "[A-Z][A-Z0-9_]{0,5}",
-            var2 in "[A-Z][A-Z0-9_]{0,5}",
-            val1 in "[a-z]{1,10}",
-            val2 in "[a-z]{1,10}"
-        ) {
-            let test_var1 = format!("PROPTEST_MULTI1_{var1}");
-            let test_var2 = format!("PROPTEST_MULTI2_{var2}");
-
-            unsafe {
-                std::env::set_var(&test_var1, &val1);
-                std::env::set_var(&test_var2, &val2);
-            }
-
-            let input = format!("a={{{{ {test_var1} }}}} b={{{{ {test_var2} }}}}");
-            let result = replace_handlebars_with_env(&input);
-            let expected = format!("a={val1} b={val2}");
-
-            unsafe {
-                std::env::remove_var(&test_var1);
-                std::env::remove_var(&test_var2);
-            }
-
-            prop_assert_eq!(result, expected);
-        }
-
-        /// Missing env vars should become empty strings
-        #[test]
-        fn handlebars_missing_var_empty(
-            var_name in "[A-Z][A-Z0-9_]{5,15}"  // Use longer names to avoid collisions
-        ) {
-            let test_var = format!("PROPTEST_MISSING_{var_name}");
-            // Ensure it's not set
-            unsafe { std::env::remove_var(&test_var); }
-
-            let input = format!("value={{{{ {test_var} }}}}");
-            let result = replace_handlebars_with_env(&input);
-
-            prop_assert_eq!(result, "value=");
-        }
     }
 
     // ========================================================================

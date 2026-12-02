@@ -385,6 +385,12 @@ impl From<std::io::Error> for Error {
     }
 }
 
+impl From<crate::config::placeholders::PlaceholderErrors> for Error {
+    fn from(err: crate::config::placeholders::PlaceholderErrors) -> Self {
+        Self::new(ErrorKind::Configuration, err)
+    }
+}
+
 impl From<toml::de::Error> for Error {
     fn from(err: toml::de::Error) -> Self {
         Self::new(ErrorKind::Configuration, err)

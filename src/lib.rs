@@ -306,12 +306,14 @@ pub use axum_prometheus::{PrometheusMetricLayer, metrics_exporter_prometheus::Pr
 pub use config::DatabaseConfig;
 #[cfg(feature = "opentelemetry")]
 pub use config::OpenTelemetryConfig;
+pub use config::placeholders;
 pub use config::{
     AllRoles, AnyRole, ApplicationRole, ApplicationRoles, AuthMethod, AuthenticatedIdentity, Byte,
-    Config, CorsHeader, CorsMethod, HttpConfig, HttpCorsConfig, HttpDeduplicationConfig,
-    HttpMiddleware, HttpMiddlewareConfig, HttpProxyOidcConfig, HttpXFrameConfig, LogFormat,
-    LogQuery, LoggingConfig, MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig,
-    StaticDirRoute, TracingBase, WithRole, XFrameOptions,
+    CheckReport, Config, CorsHeader, CorsMethod, HttpConfig, HttpCorsConfig,
+    HttpDeduplicationConfig, HttpMiddleware, HttpMiddlewareConfig, HttpProxyOidcConfig,
+    HttpXFrameConfig, LogFormat, LogQuery, LoggingConfig, MetricBucketsConfig, MetricMatch,
+    SharedIdentity, StaticDirConfig, StaticDirRoute, StructureCheck, TracingBase, WithRole,
+    XFrameOptions,
 };
 #[cfg(feature = "keycloak")]
 pub use config::{AuthRoutes, HttpOidcConfig};

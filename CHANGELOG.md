@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking / behavioural changes
+- **Unset `{{ VAR }}` placeholders are now an error.** Loading reports every missing variable
+  (name, line and column) at once instead of silently substituting `""`. Opt out per
+  placeholder with a default (`{{ VAR | "x" }}`) or `?` (`{{ VAR? }}`, unset becomes `""`).
+  `AXUM_CONF_LEGACY_PLACEHOLDERS=1` temporarily restores the old behaviour with a deprecation
+  warning; it will be removed in 0.10.
+- Placeholders in a bare (unquoted) position must now resolve to a single TOML scalar.
+
 ### Security
+- **Placeholder values can no longer inject TOML.** A newline in the value of a placeholder
+  inside a comment ended the comment and injected keys; a `"` or newline inside a string broke
+  out of it. Both are fixed by the new lexer.
+- **Placeholders were expanded twice.** `Config::from_toml` substituted, then `FromStr`
+  substituted again, so an environment value containing `{{ OTHER }}` expanded `OTHER` too.
+  Substitution is now a single pass.
 - **The query string is no longer recorded on the `http_request` span.** The span's `uri`
   field now holds the request **path** only. Every event emitted inside the span inherited the
   full URI, so WARN lines from handlers leaked the OIDC callback's authorization `code` and
@@ -17,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and logs a startup warning in production.
 
 ### Added
+- **TOML-aware placeholder engine** (`axum_conf::placeholders`). Comments are skipped, values
+  are escaped for the string they land in, literal strings reject values they cannot hold, and
+  keys/table headers may not contain placeholders. Typed placeholders: `{{ PORT:int }}`,
+  `:float`, `:bool`, `:str` (a bare `:str` is inserted quoted). Public API:
+  `placeholders(text)` (scan), `substitute(text, resolver)`, `dry_run(text, resolver)`
+  (statuses, never values), and `Config::check_toml(text, resolver)` which also checks the
+  document's structure, using type-correct stand-ins when values are unavailable (for CI).
 - **`axum_conf::session` module** (`session` feature) exposing the authenticated-session marker:
   `AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`, now a stable contract),
   `is_authenticated(&Record)` for `SessionStore` implementations, and

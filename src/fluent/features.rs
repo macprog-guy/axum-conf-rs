@@ -23,7 +23,7 @@ use axum_helmet::Helmet;
 
 #[cfg(feature = "session")]
 use tower_sessions::{
-    Expiry, MemoryStore, SessionManagerLayer,
+    Expiry, SessionManagerLayer,
     cookie::{SameSite, time::Duration as CookieDuration},
 };
 
@@ -91,12 +91,29 @@ where
 
         match &self.config.http.session_store {
             crate::SessionStoreConfig::Memory => {
+                let max_anonymous = self.config.http.effective_session_max_anonymous();
                 tracing::trace!(
                     secure,
                     ?same_site,
+                    ?max_anonymous,
                     "Session middleware enabled (memory store)"
                 );
-                self = self.apply_session_layer(MemoryStore::default(), secure, same_site);
+                let store = super::memory_store::BoundedMemoryStore::new(max_anonymous);
+                // Periodically sweep expired records (the store only checks expiry
+                // on load); aborts on drop with the router.
+                let sweeper = store.clone();
+                self.task_guards.session_cleanup = Some(tokio_util::task::AbortOnDropHandle::new(
+                    tokio::spawn(async move {
+                        let mut interval =
+                            tokio::time::interval(std::time::Duration::from_secs(60));
+                        interval.tick().await; // first tick is immediate; skip
+                        loop {
+                            interval.tick().await;
+                            sweeper.delete_expired();
+                        }
+                    }),
+                ));
+                self = self.apply_session_layer(store, secure, same_site);
             }
             #[cfg(feature = "session-postgres")]
             crate::SessionStoreConfig::Postgres => {
@@ -183,7 +200,9 @@ where
         let layer = SessionManagerLayer::new(store)
             .with_secure(secure)
             .with_same_site(same_site)
-            .with_expiry(Expiry::OnInactivity(CookieDuration::seconds(3600)));
+            .with_expiry(Expiry::OnInactivity(CookieDuration::seconds(
+                i64::try_from(self.config.http.session_ttl.as_secs()).unwrap_or(i64::MAX),
+            )));
         self.inner = self.inner.layer(layer);
         self
     }

@@ -227,7 +227,7 @@ keycloak = [
     "dep:base64",
     "dep:reqwest-system-roots",
 ]
-session = ["dep:tower-sessions"]
+session = ["dep:tower-sessions", "dep:async-trait"]
 opentelemetry = [
     "dep:tracing-opentelemetry",
     "dep:opentelemetry",

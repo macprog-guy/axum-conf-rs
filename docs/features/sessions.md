@@ -311,6 +311,27 @@ let authed = is_session_authenticated(&session).await;
 let authed = is_authenticated(&record);
 ```
 
+### Lifetimes and Anonymous Sessions
+
+```toml
+[http]
+session_ttl = "1h"             # inactivity expiry (default)
+session_anonymous_ttl = "10m"  # the OIDC login route's flow-state session (default)
+session_max_anonymous = 10000  # in-memory store cap on anonymous records (see below)
+```
+
+The OIDC auth code flow creates a session only at the login route, not on every
+unauthenticated page view. That session is anonymous and expires after
+`session_anonymous_ttl` unless the login completes. If your own handler later writes to such a
+session, it gets the regular `session_ttl`.
+
+The in-memory store sweeps expired records every minute and caps **anonymous** records
+(sessions without the authenticated marker). When the cap is reached, the anonymous record
+closest to expiry is evicted; authenticated sessions are never evicted. The cap defaults to
+10 000 when the OIDC auth code flow is enabled and is unlimited otherwise, because without
+OIDC every session counts as anonymous (a shopping cart, for example). Set `0` for no cap.
+The Postgres and Redis stores bound records through their TTL.
+
 ## Session Storage
 
 By default, sessions are stored **in-memory**. This is per-process: each replica

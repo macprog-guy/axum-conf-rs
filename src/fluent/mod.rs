@@ -19,6 +19,8 @@ mod basic_auth;
 mod browser_redirect;
 #[cfg(feature = "deduplication")]
 mod dedup;
+#[cfg(feature = "session")]
+mod memory_store;
 #[cfg(feature = "keycloak")]
 mod oidc_bearer;
 #[cfg(feature = "keycloak")]

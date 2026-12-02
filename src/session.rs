@@ -53,6 +53,37 @@ pub async fn is_session_authenticated(session: &Session) -> bool {
         .is_some()
 }
 
+/// The session lifetimes the OIDC routes apply, from `[http] session_ttl` and
+/// `session_anonymous_ttl`. Inserted as a request extension next to the OIDC client.
+#[cfg(feature = "keycloak")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionTtls {
+    /// Inactivity expiry of an authenticated session.
+    pub(crate) authenticated: std::time::Duration,
+    /// Inactivity expiry of the anonymous login-flow session.
+    pub(crate) anonymous: std::time::Duration,
+}
+
+#[cfg(feature = "keycloak")]
+impl SessionTtls {
+    fn expiry(duration: std::time::Duration) -> tower_sessions::Expiry {
+        let seconds = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+        tower_sessions::Expiry::OnInactivity(tower_sessions::cookie::time::Duration::seconds(
+            seconds,
+        ))
+    }
+
+    /// Gives `session` the anonymous inactivity expiry.
+    pub(crate) fn mark_anonymous(&self, session: &Session) {
+        session.set_expiry(Some(Self::expiry(self.anonymous)));
+    }
+
+    /// Gives `session` the authenticated inactivity expiry.
+    pub(crate) fn mark_authenticated(&self, session: &Session) {
+        session.set_expiry(Some(Self::expiry(self.authenticated)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

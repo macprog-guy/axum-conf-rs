@@ -342,7 +342,22 @@ When auth code flow is enabled, both Bearer tokens and session cookies work simu
 
 ### Auto-Redirect for Browsers
 
-When `auto_redirect_to_login = true`, unauthenticated browser requests (those with `Accept: text/html` and no `Authorization` header) are automatically redirected to the login route. The original URL is saved in the session and restored after login.
+When `auto_redirect_to_login = true`, unauthenticated browser **page navigations** are
+redirected to the login route as `/auth/login?return_to=<original URL>`. The redirect does
+**not** create a session; only the login route does, to hold its PKCE verifier, CSRF state,
+nonce and the (validated, same-origin) return URL. That session is anonymous and expires after
+`session_anonymous_ttl` (default `10m`) unless the login completes, at which point it gets the
+full `session_ttl`.
+
+A request is redirected only when all of these hold:
+
+- it is a `GET` or `HEAD` with no `Authorization` header;
+- it is a page navigation: `Sec-Fetch-Mode: navigate` with `Sec-Fetch-Dest: document` when the
+  browser sends Fetch Metadata, otherwise `Accept` contains `text/html`;
+- it is not script-driven (no `datastar-request` or `X-Requested-With` header). Those requests
+  get the plain auth response instead of a redirect to an HTML page;
+- its path does not end in an asset extension (`redirect_skip_extensions`, by default `js`,
+  `css`, `map`, images, fonts, ...).
 
 ```toml
 [http.oidc]
@@ -352,6 +367,15 @@ auto_redirect_to_login = true
 ```
 
 Skip paths (health endpoints, auth routes, static files) are never redirected. API requests (`Accept: application/json`) pass through normally.
+
+```toml
+[http]
+session_ttl = "1h"             # authenticated sessions (default)
+session_anonymous_ttl = "10m"  # login-flow sessions that never completed (default)
+
+[http.oidc]
+redirect_skip_extensions = ["js", "css", "png", "ico", "woff2"]  # replaces the default list
+```
 
 ### OIDC + Basic Auth Coexistence
 
@@ -486,6 +510,7 @@ async fn main() -> Result<()> {
 | `logout_route` | Logout endpoint path (accepts `POST` and `GET`) | No | `"/auth/logout"` |
 | `logout_disable_get` | Reject `GET` on the logout route, leaving `POST` only | No | `false` |
 | `auto_redirect_to_login` | Auto-redirect unauthenticated browsers to login | No | `false` |
+| `redirect_skip_extensions` | Path extensions never redirected to login | No | assets (`js`, `css`, images, fonts, ...) |
 
 ## Error Responses
 

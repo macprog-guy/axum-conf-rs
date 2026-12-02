@@ -57,6 +57,10 @@ x_frame_options = "DENY"              # X-Frame-Options (default: "DENY")
 # Session cookies (requires 'session' feature)
 session_secure_cookie = true          # Secure cookie attribute (default: true)
 session_same_site = "strict"          # "strict" | "lax" | "none" (default: "strict")
+session_ttl = "1h"                    # Inactivity expiry of a session (default: "1h")
+session_anonymous_ttl = "10m"         # Inactivity expiry of the anonymous OIDC login-flow session (default: "10m")
+# session_max_anonymous = 10000       # In-memory store: cap on anonymous records, oldest evicted first
+                                      # (default: 10000 with the OIDC auth code flow, else unlimited; 0 = unlimited)
 
 # Signing key for HMAC-tagging records in an EXTERNAL session store
 # (postgres/redis). Required for those stores; ignored for the in-memory store.

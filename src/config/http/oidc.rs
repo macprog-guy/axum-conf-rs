@@ -166,6 +166,17 @@ pub struct HttpOidcConfig {
     #[serde(default)]
     pub auto_redirect_to_login: bool,
 
+    /// File extensions (without the dot, case-insensitive) whose requests are
+    /// never redirected to the login route, so assets don't start a login.
+    /// `None` (the default) uses [`HttpOidcConfig::DEFAULT_REDIRECT_SKIP_EXTENSIONS`].
+    ///
+    /// ```toml
+    /// [http.oidc]
+    /// redirect_skip_extensions = ["js", "css", "png", "ico", "woff2"]
+    /// ```
+    #[serde(default)]
+    pub redirect_skip_extensions: Option<Vec<String>>,
+
     /// JWT claim key containing application-specific roles.
     /// Populated from a custom top-level JWT claim (e.g., set via a Keycloak protocol mapper).
     /// Defaults to `"applicationRoles"`.
@@ -235,6 +246,44 @@ impl HttpOidcConfig {
 
     pub(crate) fn default_redirect() -> String {
         "/".into()
+    }
+
+    /// Asset extensions that never trigger the login redirect by default.
+    pub const DEFAULT_REDIRECT_SKIP_EXTENSIONS: &'static [&'static str] = &[
+        "js",
+        "mjs",
+        "css",
+        "map",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "svg",
+        "ico",
+        "webp",
+        "avif",
+        "woff",
+        "woff2",
+        "ttf",
+        "otf",
+        "txt",
+        "xml",
+        "json",
+        "webmanifest",
+    ];
+
+    /// The effective asset extensions (lower-cased) for the login redirect.
+    pub(crate) fn effective_redirect_skip_extensions(&self) -> Vec<String> {
+        match &self.redirect_skip_extensions {
+            Some(list) => list
+                .iter()
+                .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+                .collect(),
+            None => Self::DEFAULT_REDIRECT_SKIP_EXTENSIONS
+                .iter()
+                .map(|e| (*e).to_string())
+                .collect(),
+        }
     }
 
     pub(crate) fn default_login_route() -> String {

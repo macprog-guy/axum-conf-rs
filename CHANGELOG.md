@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AXUM_CONF_LEGACY_PLACEHOLDERS=1` temporarily restores the old behaviour with a deprecation
   warning; it will be removed in 0.10.
 - Placeholders in a bare (unquoted) position must now resolve to a single TOML scalar.
+- **The OIDC login redirect no longer creates a session.** It redirects to
+  `/auth/login?return_to=<url>` instead of storing the URL in the session; the login route
+  validates and stores it. The redirect now fires only for `GET`/`HEAD` page navigations (Fetch
+  Metadata when present, else `Accept: text/html`), never for Datastar or `X-Requested-With`
+  requests or asset paths (`[http.oidc] redirect_skip_extensions`).
+- The in-memory session store is now bounded (see Added).
 
 ### Fixed
 - **`[http.middleware]` was silently ignored.** The field was `#[serde(flatten)]`ed, so the
@@ -50,6 +56,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mean" suggestions and a hint when a section's feature is compiled out. `AppSection::Table("app")`
   moves the application config into its own table, where `#[serde(deny_unknown_fields)]`
   works. Off by default. `Config::check_toml_with` adds the same check to dry runs.
+- **Session lifetimes.** `[http] session_ttl` (default `1h`, previously hard-coded) and
+  `session_anonymous_ttl` (default `10m`), applied to the OIDC login route's flow-state session
+  until the login completes.
+- **Bounded in-memory session store.** It sweeps expired records every minute and caps
+  anonymous records (`[http] session_max_anonymous`; default 10 000 with the OIDC auth code
+  flow, unlimited otherwise), evicting the anonymous record closest to expiry. Authenticated
+  sessions are never evicted.
 - **`axum_conf::session` module** (`session` feature) exposing the authenticated-session marker:
   `AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`, now a stable contract),
   `is_authenticated(&Record)` for `SessionStore` implementations, and

@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(any(
     feature = "rate-limiting",
     feature = "deduplication",
-    feature = "session-postgres"
+    feature = "session"
 ))]
 use tokio_util::task::AbortOnDropHandle;
 
@@ -26,7 +26,7 @@ use {
 #[cfg(any(
     feature = "rate-limiting",
     feature = "deduplication",
-    feature = "session-postgres"
+    feature = "session"
 ))]
 #[derive(Default)]
 pub(crate) struct TaskGuards {
@@ -36,8 +36,8 @@ pub(crate) struct TaskGuards {
     /// Request-deduplication expired-entry cleanup task.
     #[cfg(feature = "deduplication")]
     pub(crate) dedup_cleanup: Option<AbortOnDropHandle<()>>,
-    /// Postgres session-store expired-row sweep task.
-    #[cfg(feature = "session-postgres")]
+    /// Session-store expired-record sweep task (in-memory or Postgres store).
+    #[cfg(feature = "session")]
     pub(crate) session_cleanup: Option<AbortOnDropHandle<()>>,
 }
 
@@ -99,7 +99,7 @@ pub struct FluentRouter<State = ()> {
     #[cfg(any(
         feature = "rate-limiting",
         feature = "deduplication",
-        feature = "session-postgres"
+        feature = "session"
     ))]
     pub(crate) task_guards: TaskGuards,
     pub(crate) panic_channel: Option<tokio::sync::mpsc::Sender<String>>,
@@ -231,7 +231,7 @@ where
             #[cfg(any(
                 feature = "rate-limiting",
                 feature = "deduplication",
-                feature = "session-postgres"
+                feature = "session"
             ))]
             task_guards: TaskGuards::default(),
             panic_channel: None,

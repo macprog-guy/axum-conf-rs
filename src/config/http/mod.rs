@@ -295,6 +295,37 @@ pub struct HttpConfig {
     #[serde(default)]
     pub session_signing_key: Option<Sensitive<String>>,
 
+    /// Inactivity expiry of a session (default `1h`). This is the session
+    /// layer's default and the expiry an OIDC session gets once login completes.
+    #[cfg(feature = "session")]
+    #[serde(default = "HttpConfig::default_session_ttl", with = "humantime_serde")]
+    pub session_ttl: Duration,
+
+    /// Inactivity expiry of the **anonymous** session the OIDC login route
+    /// creates to hold its PKCE verifier, CSRF state, nonce, and return URL
+    /// (default `10m`, long enough for a login round-trip). A visitor who never
+    /// completes the login leaves a record that expires this soon. Must not
+    /// exceed `session_ttl`.
+    #[cfg(feature = "session")]
+    #[serde(
+        default = "HttpConfig::default_session_anonymous_ttl",
+        with = "humantime_serde"
+    )]
+    pub session_anonymous_ttl: Duration,
+
+    /// Cap on **anonymous** records in the in-memory session store (records
+    /// without the authenticated marker, see [`crate::session`]). When the cap is
+    /// reached, the anonymous record closest to expiry is evicted; authenticated
+    /// records are never evicted. `0` = unlimited.
+    ///
+    /// Default: `10000` when the OIDC auth code flow is enabled, otherwise
+    /// unlimited (without OIDC every session is "anonymous", e.g. a shopping
+    /// cart, and must not be evicted). Ignored by the Postgres and Redis stores,
+    /// which expire records by their TTL.
+    #[cfg(feature = "session")]
+    #[serde(default)]
+    pub session_max_anonymous: Option<usize>,
+
     /// OIDC authentication configuration.
     /// Only included if the "keycloak" feature is enabled.
     /// When None, OIDC authentication is disabled.
@@ -468,6 +499,34 @@ impl HttpConfig {
     }
 
     #[cfg(feature = "session")]
+    fn default_session_ttl() -> Duration {
+        Duration::from_secs(3600)
+    }
+
+    #[cfg(feature = "session")]
+    fn default_session_anonymous_ttl() -> Duration {
+        Duration::from_secs(600)
+    }
+
+    /// The effective anonymous-record cap of the in-memory store (`None` = unlimited).
+    #[cfg(feature = "session")]
+    pub(crate) fn effective_session_max_anonymous(&self) -> Option<usize> {
+        #[cfg(feature = "keycloak")]
+        let auth_code_flow = self
+            .oidc
+            .as_ref()
+            .is_some_and(HttpOidcConfig::auth_code_flow_enabled);
+        #[cfg(not(feature = "keycloak"))]
+        let auth_code_flow = false;
+        match self.session_max_anonymous {
+            Some(0) => None,
+            Some(max) => Some(max),
+            None if auth_code_flow => Some(10_000),
+            None => None,
+        }
+    }
+
+    #[cfg(feature = "session")]
     fn default_session_secure_cookie() -> bool {
         true
     }
@@ -611,6 +670,20 @@ impl HttpConfig {
             ));
         }
 
+        #[cfg(feature = "session")]
+        {
+            if self.session_ttl.is_zero() || self.session_anonymous_ttl.is_zero() {
+                return Err(crate::Error::invalid_input(
+                    "session_ttl and session_anonymous_ttl must be greater than zero.",
+                ));
+            }
+            if self.session_anonymous_ttl > self.session_ttl {
+                return Err(crate::Error::invalid_input(
+                    "session_anonymous_ttl must not exceed session_ttl.",
+                ));
+            }
+        }
+
         // An external session store persists records outside the process, so they
         // must be HMAC-tagged with a stable, operator-supplied key (fail closed).
         #[cfg(feature = "session")]
@@ -695,6 +768,12 @@ impl Default for HttpConfig {
             session_store: SessionStoreConfig::default(),
             #[cfg(feature = "session")]
             session_signing_key: None,
+            #[cfg(feature = "session")]
+            session_ttl: Self::default_session_ttl(),
+            #[cfg(feature = "session")]
+            session_anonymous_ttl: Self::default_session_anonymous_ttl(),
+            #[cfg(feature = "session")]
+            session_max_anonymous: None,
             #[cfg(feature = "keycloak")]
             oidc: None,
             #[cfg(feature = "basic-auth")]

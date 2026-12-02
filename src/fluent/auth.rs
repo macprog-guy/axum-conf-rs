@@ -168,6 +168,10 @@ where
                     axum::routing::get(super::oidc_flow::callback_handler),
                 )
                 .route(&logout_route, logout_method_router)
+                .layer(axum::Extension(crate::session::SessionTtls {
+                    authenticated: self.config.http.session_ttl,
+                    anonymous: self.config.http.session_anonymous_ttl,
+                }))
                 .layer(axum::Extension(auth_routes))
                 .layer(axum::Extension(oidc_client));
         }
@@ -405,6 +409,7 @@ where
             let config = std::sync::Arc::new(super::browser_redirect::BrowserRedirectConfig {
                 login_route: oidc.login_route.clone(),
                 skip_paths,
+                skip_extensions: oidc.effective_redirect_skip_extensions(),
             });
 
             self.inner = self

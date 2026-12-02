@@ -18,6 +18,11 @@
 //!   concurrent requests and burst capacity
 //! - `test_rate_limiting_disabled_when_zero`: Confirms that setting max_requests_per_sec
 //!   to 0 disables rate limiting entirely
+//!
+//! Without the `rate-limiting` feature `setup_rate_limiting` is a no-op, so
+//! these tests only build with it (like the other feature-specific files here).
+
+#![cfg(feature = "rate-limiting")]
 
 use axum::{Router, routing::get};
 use axum_conf::{Config, FluentRouter};

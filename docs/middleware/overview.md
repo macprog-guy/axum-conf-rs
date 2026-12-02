@@ -469,6 +469,9 @@ let router = FluentRouter::without_state(config)?
 - A hook registered after `setup_middleware()` is ignored with a warning.
 - When composing the stack by hand, call `apply_middleware_hooks(slot)` where you want a slot.
 
+To replace the session layer itself rather than add a layer next to it, see
+[Sessions: Custom Session Layer](../features/sessions.md#custom-session-layer).
+
 ## Manual Middleware Setup
 
 For complete control, call individual `setup_*` methods:

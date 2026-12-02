@@ -39,6 +39,11 @@ async fn spawn_stub_idp() -> String {
 }
 
 async fn app(issuer: &str) -> Router {
+    app_with(issuer, |router| router).await
+}
+
+/// Like [`app`], with `customize` applied to the router before `setup_middleware()`.
+async fn app_with(issuer: &str, customize: impl FnOnce(FluentRouter) -> FluentRouter) -> Router {
     let toml_str = format!(
         r#"
 [http]
@@ -62,13 +67,12 @@ auto_redirect_to_login = true
     config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![
         HttpMiddleware::RateLimiting,
     ]));
-    FluentRouter::without_state(config)
-        .unwrap()
-        .merge(
-            Router::new()
-                .route("/dashboard", get(|| async { "dashboard" }))
-                .route("/app.js", get(|| async { "js" })),
-        )
+    let router = FluentRouter::without_state(config).unwrap().merge(
+        Router::new()
+            .route("/dashboard", get(|| async { "dashboard" }))
+            .route("/app.js", get(|| async { "js" })),
+    );
+    customize(router)
         .setup_middleware()
         .await
         .expect("router")
@@ -138,4 +142,36 @@ async fn unsafe_return_to_is_ignored() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+}
+
+/// The login flow keeps working with an application-supplied session layer: the
+/// flow state lands in that layer's cookie, still with the anonymous TTL.
+#[tokio::test]
+async fn login_works_with_a_custom_session_layer() {
+    use tower_sessions::{MemoryStore, SessionManagerLayer};
+
+    let issuer = spawn_stub_idp().await;
+    let app = app_with(&issuer, |router| {
+        router.with_session_layer(
+            SessionManagerLayer::new(MemoryStore::default())
+                .with_name("app_sid")
+                .with_secure(false),
+        )
+    })
+    .await;
+    let response = app
+        .oneshot(browser_get("/auth/login?return_to=%2Fdashboard"))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+
+    let cookies: Vec<_> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies.len(), 1, "{cookies:?}");
+    assert!(cookies[0].starts_with("app_sid="), "{cookies:?}");
+    assert!(cookies[0].contains("Max-Age=120"), "{cookies:?}");
 }

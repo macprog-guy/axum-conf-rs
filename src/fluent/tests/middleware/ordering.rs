@@ -91,7 +91,7 @@ const MIDDLEWARE_ORDER: &[Step] = &[
     Step {
         pos: 11,
         setup: "setup_session_handling",
-        role: "Session cookie store (wraps the auth layers)",
+        role: "Session layer: configured store, `with_session_store` or `with_session_layer` (wraps the auth layers)",
         feature: Some("session"),
     },
     Step {

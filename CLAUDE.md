@@ -124,7 +124,7 @@ generated from `MIDDLEWARE_ORDER` in `src/fluent/tests/middleware/ordering.rs`; 
 | 8 | `setup_public_files` | Public static files (added after auth so they need no credentials) | — |
 | 9 | `setup_oidc_routes` | OIDC login / callback / logout routes | `keycloak` |
 | 10 | `MiddlewareSlot::AfterSession` | Hook: session available, identity not yet resolved | — |
-| 11 | `setup_session_handling` | Session cookie store (wraps the auth layers) | `session` |
+| 11 | `setup_session_handling` | Session layer: configured store, `with_session_store` or `with_session_layer` (wraps the auth layers) | `session` |
 | 12 | `MiddlewareSlot::BeforeSession` | Hook: request shaping done, no session yet | — |
 | 13 | `setup_deduplication` | Request deduplication by request id | `deduplication` |
 | 14 | `setup_concurrency_limit` | Max concurrent in-flight requests | `concurrency-limit` |

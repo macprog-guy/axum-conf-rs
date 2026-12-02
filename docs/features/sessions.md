@@ -397,8 +397,69 @@ still honoring the `session_*` cookie settings:
 
 ```rust
 let router = FluentRouter::without_state(config)?
-    .with_session_store(my_store);
+    .route("/", get(handler))
+    .with_session_store(my_store)
+    .setup_middleware()
+    .await?;
 ```
+
+### Custom Session Layer
+
+To control what the `session_*` settings don't cover (cookie name, domain or
+path, expiry policy, signed or private cookies), build the
+`tower_sessions::SessionManagerLayer` yourself and pass it to
+`FluentRouter::with_session_layer`. It is used as given: `session_secure_cookie`,
+`session_same_site` and `session_ttl` don't apply to it.
+
+```rust
+use tower_sessions::{Expiry, SessionManagerLayer, cookie::time::Duration};
+
+let sessions = SessionManagerLayer::new(my_store)
+    .with_name("app_session")
+    .with_domain("example.com")
+    .with_expiry(Expiry::OnInactivity(Duration::hours(8)));
+
+let router = FluentRouter::without_state(config)?
+    .route("/", get(handler))
+    .with_session_layer(sessions)
+    .setup_middleware()
+    .await?;
+```
+
+Because it is still a `tower_sessions` layer, the OIDC login flow keeps working.
+The flow sets each session's expiry itself (`session_anonymous_ttl` before login,
+`session_ttl` after), and that overrides the layer's expiry.
+
+Both `with_session_store` and `with_session_layer` replace the built-in layer
+instead of adding a second one. The replacement is installed at the session
+position of the stack (see [Middleware Overview](../middleware/overview.md)), so
+the auth layers and `MiddlewareSlot::AfterSession` hooks see it. Register it
+**before** `setup_middleware()`: one registered afterwards is ignored with a
+warning. If both are called, the last one wins.
+
+### Your Own Session Middleware
+
+To use a session system that isn't built on `tower_sessions`, turn the built-in
+session layer off and register your own where it would have been:
+
+```toml
+[http.middleware]
+exclude = ["session"]
+```
+
+```rust
+let router = FluentRouter::without_state(config)?
+    .route("/", get(handler))
+    .with_middleware_at(MiddlewareSlot::BeforeSession, my_session_layer)
+    .setup_middleware()
+    .await?;
+```
+
+With `session` excluded, no session layer is installed at all, and a store or
+layer passed to `with_session_store` / `with_session_layer` is ignored. The OIDC
+authorization code flow (`redirect_uri` set) needs a `tower_sessions` session,
+so excluding `session` is rejected at startup while it is configured. Bearer-only
+OIDC doesn't use sessions.
 
 > **Security note:** Identity is rebuilt from the stored ID token's claims on
 > each request *without* re-verifying the signature (it was verified at callback

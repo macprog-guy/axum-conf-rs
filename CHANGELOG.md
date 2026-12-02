@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `FluentRouter::with_session_layer` takes a fully configured `tower_sessions::SessionManagerLayer`
+  (cookie name, domain, expiry, signed or private cookies) and uses it in place of the built-in
+  session layer. The OIDC login flow keeps working with it.
+
+### Changed
+- **`with_session_store` no longer installs its layer immediately.** It records the store, and
+  `setup_session_handling()` (called by `setup_middleware()`) installs it at the session position
+  instead of the configured store. Before, combining it with `setup_middleware()` installed two
+  session layers, with the custom one inside the auth layers. If you compose the stack by hand,
+  call `setup_session_handling()` after `with_session_store`. A store or layer registered after
+  `setup_session_handling()` is ignored with a warning.
+- Excluding only `session` in `[http.middleware]` is now valid unless the OIDC authorization code
+  flow (`redirect_uri`) is configured. Before, it failed with "Oidc requires Session" whenever the
+  `keycloak` feature was compiled in, even for bearer-only OIDC or no OIDC at all. The check moved
+  from `HttpMiddlewareConfig::validate` to `HttpConfig::validate`.
+
+### Fixed
+- `exclude = ["session"]` in `[http.middleware]` was ignored: `setup_session_handling()` always
+  installed the session layer. It now installs none, so an application can register its own
+  session middleware at `MiddlewareSlot::BeforeSession`.
+- Calling `setup_session_handling()` twice no longer installs two session layers.
+
 ## [0.9.0] - 2026-12-02
 
 ### Breaking / behavioural changes
@@ -559,6 +584,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kubernetes deployment guides with manifests
 - Troubleshooting guide
 
+[Unreleased]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.0...HEAD
 [0.9.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/macprog-guy/axum-conf-rs/compare/281185c46d4a...v0.8.4
 [0.8.3]: https://github.com/macprog-guy/axum-conf-rs/compare/191ea0d0ba70...281185c46d4a

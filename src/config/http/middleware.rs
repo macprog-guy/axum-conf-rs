@@ -1,6 +1,6 @@
 use crate::Result;
 
-#[cfg(any(feature = "deduplication", feature = "keycloak"))]
+#[cfg(feature = "deduplication")]
 use crate::Error;
 use serde::Deserialize;
 
@@ -62,7 +62,10 @@ impl HttpMiddlewareConfig {
     /// # Dependencies
     ///
     /// - `RequestDeduplication` requires `RequestId` (uses x-request-id header as idempotency key)
-    /// - `Oidc` requires `Session` (when keycloak feature is enabled)
+    ///
+    /// That `Oidc` with the authorization code flow requires `Session` depends on
+    /// the `[http.oidc]` settings, so it is checked by
+    /// [`HttpConfig::validate`](crate::HttpConfig::validate) instead.
     pub fn validate(&self) -> Result<()> {
         // RequestDeduplication depends on RequestId (only when deduplication feature is enabled)
         #[cfg(feature = "deduplication")]
@@ -71,14 +74,6 @@ impl HttpMiddlewareConfig {
         {
             return Err(Error::invalid_input(
                 "RequestDeduplication requires RequestId. Remove 'request-id' from Exclude list or add both to Include list.",
-            ));
-        }
-
-        // Oidc depends on Session (when keycloak feature is enabled)
-        #[cfg(feature = "keycloak")]
-        if self.is_enabled(HttpMiddleware::Oidc) && !self.is_enabled(HttpMiddleware::Session) {
-            return Err(Error::invalid_input(
-                "Oidc requires Session middleware. Remove 'session' from Exclude list or add both to Include list.",
             ));
         }
 
@@ -305,43 +300,15 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// Excluding `session` alone is valid: whether OIDC needs it depends on
+    /// `[http.oidc]`, which `HttpConfig::validate` checks.
     #[cfg(feature = "keycloak")]
     #[test]
-    fn test_validate_oidc_without_session_fails() {
-        // Exclude Session but keep Oidc enabled
+    fn test_validate_session_excluded_succeeds() {
         let config = HttpMiddlewareConfig::Exclude(vec![HttpMiddleware::Session]);
-        let result = config.validate();
-        assert!(result.is_err());
-        let error = result.unwrap_err();
-        assert!(error.to_string().contains("Oidc requires Session"));
-    }
-
-    #[cfg(feature = "keycloak")]
-    #[test]
-    fn test_validate_oidc_with_session_succeeds() {
-        // Both enabled (nothing excluded)
-        let config = HttpMiddlewareConfig::Exclude(vec![HttpMiddleware::RateLimiting]);
-        let result = config.validate();
-        assert!(result.is_ok());
-    }
-
-    #[cfg(feature = "keycloak")]
-    #[test]
-    fn test_validate_include_oidc_without_session_fails() {
-        // Include only Oidc without Session
+        assert!(config.validate().is_ok());
         let config = HttpMiddlewareConfig::Include(vec![HttpMiddleware::Oidc]);
-        let result = config.validate();
-        assert!(result.is_err());
-    }
-
-    #[cfg(feature = "keycloak")]
-    #[test]
-    fn test_validate_include_oidc_with_session_succeeds() {
-        // Include both - should work
-        let config =
-            HttpMiddlewareConfig::Include(vec![HttpMiddleware::Oidc, HttpMiddleware::Session]);
-        let result = config.validate();
-        assert!(result.is_ok());
+        assert!(config.validate().is_ok());
     }
 
     #[test]

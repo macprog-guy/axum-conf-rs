@@ -118,6 +118,9 @@ pub struct FluentRouter<State = ()> {
     pub(crate) otel_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
     /// Application layers registered with `with_middleware_at`.
     pub(crate) hooks: super::hooks::Hooks<State>,
+    /// The session store or layer registered in place of the configured one.
+    #[cfg(feature = "session")]
+    pub(crate) session: super::session_layer::SessionSetup<State>,
     /// Injected recorder handle and the separate metrics listener's router.
     #[cfg(feature = "metrics")]
     pub(crate) metrics: MetricsParts,
@@ -260,6 +263,8 @@ where
             #[cfg(feature = "opentelemetry")]
             otel_provider: None,
             hooks: super::hooks::Hooks::default(),
+            #[cfg(feature = "session")]
+            session: super::session_layer::SessionSetup::default(),
             #[cfg(feature = "metrics")]
             metrics: MetricsParts::default(),
         };

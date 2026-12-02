@@ -758,6 +758,23 @@ impl HttpConfig {
         // Validate middleware dependencies
         if let Some(middleware_config) = &self.middleware {
             middleware_config.validate()?;
+
+            // The OIDC authorization code flow keeps its state and tokens in the
+            // session; bearer-only OIDC needs no session.
+            #[cfg(feature = "keycloak")]
+            if self
+                .oidc
+                .as_ref()
+                .is_some_and(|o| o.auth_code_flow_enabled())
+                && middleware_config.is_enabled(HttpMiddleware::Oidc)
+                && !middleware_config.is_enabled(HttpMiddleware::Session)
+            {
+                return Err(crate::Error::invalid_input(
+                    "The OIDC authorization code flow (redirect_uri set) requires the Session \
+                     middleware. Remove 'session' from the [http.middleware] exclude list, or \
+                     add both 'oidc' and 'session' to the include list.",
+                ));
+            }
         }
 
         // Warn when the per-process in-memory session store is used on a
@@ -1021,7 +1038,7 @@ mod tests {
         assert!(config.http.validate().is_ok(), "valid key should pass");
     }
 
-    #[cfg(all(feature = "basic-auth", feature = "keycloak"))]
+    #[cfg(feature = "keycloak")]
     fn bearer_only_oidc_config() -> HttpOidcConfig {
         HttpOidcConfig {
             issuer_url: "https://idp.example.com".to_string(),
@@ -1045,6 +1062,53 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[cfg(feature = "keycloak")]
+    #[test]
+    fn auth_code_flow_requires_session_middleware() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.oidc = Some(HttpOidcConfig {
+            redirect_uri: Some("https://app.example.com/auth/callback".to_string()),
+            ..bearer_only_oidc_config()
+        });
+
+        config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![HttpMiddleware::Session]));
+        let error = config.http.validate().unwrap_err();
+        assert!(
+            error.to_string().contains("requires the Session"),
+            "{error}"
+        );
+
+        config.http.middleware = Some(HttpMiddlewareConfig::Include(vec![HttpMiddleware::Oidc]));
+        assert!(
+            config.http.validate().is_err(),
+            "include oidc without session"
+        );
+
+        config.http.middleware = Some(HttpMiddlewareConfig::Include(vec![
+            HttpMiddleware::Oidc,
+            HttpMiddleware::Session,
+        ]));
+        assert!(config.http.validate().is_ok(), "both included");
+
+        config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![
+            HttpMiddleware::Oidc,
+            HttpMiddleware::Session,
+        ]));
+        assert!(config.http.validate().is_ok(), "both excluded");
+    }
+
+    /// Bearer-only OIDC and configs without OIDC need no session.
+    #[cfg(feature = "keycloak")]
+    #[test]
+    fn session_can_be_excluded_without_the_auth_code_flow() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![HttpMiddleware::Session]));
+        assert!(config.http.validate().is_ok(), "no OIDC configured");
+
+        config.http.oidc = Some(bearer_only_oidc_config());
+        assert!(config.http.validate().is_ok(), "bearer-only OIDC");
     }
 
     /// The whole point of `metrics_basic_auth`: it must coexist with bearer-only

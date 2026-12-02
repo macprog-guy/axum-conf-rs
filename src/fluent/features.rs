@@ -55,12 +55,27 @@ where
     /// The backend is selected by `config.http.session_store`
     /// ([`SessionStoreConfig`](crate::SessionStoreConfig)): in-memory (default),
     /// PostgreSQL (`session-postgres` feature, reusing the configured pool), or
-    /// Redis (`session-redis` feature). For an arbitrary `tower_sessions`
-    /// backend, use [`Self::with_session_store`] instead.
+    /// Redis (`session-redis` feature).
     ///
     /// The `Secure` and `SameSite` cookie attributes are taken from
     /// `config.http.session_secure_cookie` (default `true`) and
     /// `config.http.session_same_site` (default `Strict`).
+    ///
+    /// # Replacing or removing the session layer
+    ///
+    /// - [`with_session_store`](Self::with_session_store) installs a caller-supplied
+    ///   `tower_sessions` store instead of the configured one; the cookie settings
+    ///   above still apply.
+    /// - [`with_session_layer`](Self::with_session_layer) installs a caller-built
+    ///   `SessionManagerLayer` as given.
+    /// - Excluding `session` in `[http.middleware]` installs no session layer at
+    ///   all (and ignores a store or layer registered with the methods above). An
+    ///   application with its own, non-`tower_sessions` session middleware can
+    ///   then register it at
+    ///   [`MiddlewareSlot::BeforeSession`](crate::MiddlewareSlot::BeforeSession).
+    ///
+    /// Only the first call installs a layer; later calls are ignored with a
+    /// warning.
     ///
     /// # Errors
     ///
@@ -77,27 +92,32 @@ where
     /// stored claims are taken at face value.
     #[cfg(feature = "session")]
     pub async fn setup_session_handling(mut self) -> crate::Result<Self> {
-        let secure = self.config.http.session_secure_cookie;
-        let same_site: SameSite = self.config.http.session_same_site.into();
+        if self.session.applied {
+            tracing::warn!("setup_session_handling() called twice; the second call is ignored");
+            return Ok(self);
+        }
+        self.session.applied = true;
+        let custom = self.session.custom.take();
 
-        if !secure && !self.config.http.bind_addr_is_loopback() {
-            tracing::warn!(
-                bind_addr = %self.config.http.bind_addr,
-                "session_secure_cookie = false while not bound to loopback: session \
-                 cookies may be sent over unencrypted connections. Set \
-                 session_secure_cookie = true for any non-local deployment."
-            );
+        if !self.is_middleware_enabled(HttpMiddleware::Session) {
+            if custom.is_some() {
+                tracing::warn!(
+                    "session middleware is excluded in [http.middleware]; the session store or \
+                     layer registered with with_session_store / with_session_layer is ignored"
+                );
+            }
+            tracing::trace!("Session middleware skipped (disabled in config)");
+            return Ok(self);
+        }
+
+        if let Some(install) = custom {
+            return Ok(install(self));
         }
 
         match &self.config.http.session_store {
             crate::SessionStoreConfig::Memory => {
                 let max_anonymous = self.config.http.effective_session_max_anonymous();
-                tracing::trace!(
-                    secure,
-                    ?same_site,
-                    ?max_anonymous,
-                    "Session middleware enabled (memory store)"
-                );
+                tracing::trace!(?max_anonymous, "Session middleware enabled (memory store)");
                 let store = super::memory_store::BoundedMemoryStore::new(max_anonymous);
                 // Periodically sweep expired records (the store only checks expiry
                 // on load); aborts on drop with the router.
@@ -113,7 +133,7 @@ where
                         }
                     }),
                 ));
-                self = self.apply_session_layer(store, secure, same_site);
+                self = self.apply_session_layer(store);
             }
             #[cfg(feature = "session-postgres")]
             crate::SessionStoreConfig::Postgres => {
@@ -138,12 +158,8 @@ where
                         }
                     }),
                 ));
-                tracing::trace!(
-                    secure,
-                    ?same_site,
-                    "Session middleware enabled (postgres store)"
-                );
-                self = self.apply_session_layer(store, secure, same_site);
+                tracing::trace!("Session middleware enabled (postgres store)");
+                self = self.apply_session_layer(store);
             }
             #[cfg(feature = "session-redis")]
             crate::SessionStoreConfig::Redis { url } => {
@@ -158,16 +174,8 @@ where
                     .await
                     .map_err(|e| crate::Error::config(format!("redis connect failed: {e}")))?;
                 let signing_key = self.session_signing_key_bytes()?;
-                tracing::trace!(
-                    secure,
-                    ?same_site,
-                    "Session middleware enabled (redis store)"
-                );
-                self = self.apply_session_layer(
-                    RedisSessionStore::new(pool, signing_key),
-                    secure,
-                    same_site,
-                );
+                tracing::trace!("Session middleware enabled (redis store)");
+                self = self.apply_session_layer(RedisSessionStore::new(pool, signing_key));
             }
         }
         Ok(self)
@@ -193,10 +201,23 @@ where
     /// Applies the session-manager layer for the given store, honoring the
     /// configured cookie attributes.
     #[cfg(feature = "session")]
-    fn apply_session_layer<St>(mut self, store: St, secure: bool, same_site: SameSite) -> Self
+    pub(crate) fn apply_session_layer<St>(mut self, store: St) -> Self
     where
         St: tower_sessions::SessionStore + Clone,
     {
+        let secure = self.config.http.session_secure_cookie;
+        let same_site: SameSite = self.config.http.session_same_site.into();
+
+        if !secure && !self.config.http.bind_addr_is_loopback() {
+            tracing::warn!(
+                bind_addr = %self.config.http.bind_addr,
+                "session_secure_cookie = false while not bound to loopback: session \
+                 cookies may be sent over unencrypted connections. Set \
+                 session_secure_cookie = true for any non-local deployment."
+            );
+        }
+        tracing::trace!(secure, ?same_site, "Session cookie attributes");
+
         let layer = SessionManagerLayer::new(store)
             .with_secure(secure)
             .with_same_site(same_site)
@@ -205,35 +226,6 @@ where
             )));
         self.inner = self.inner.layer(layer);
         self
-    }
-
-    /// Installs session handling backed by a caller-supplied `tower_sessions`
-    /// store, bypassing [`SessionStoreConfig`](crate::SessionStoreConfig).
-    ///
-    /// Use this for backends the library does not provide built-in (e.g. a
-    /// Moka, DynamoDB, or custom store). Cookie attributes still come from the
-    /// `session_*` config fields.
-    ///
-    /// # Integrity
-    ///
-    /// Records persisted by a caller-supplied store are **not** HMAC-tagged by
-    /// this library (unlike the built-in Postgres/Redis stores). If your store
-    /// persists records outside the process, you are responsible for their
-    /// integrity — see the security note on [`Self::setup_session_handling`].
-    ///
-    /// ```rust,ignore
-    /// let router = FluentRouter::without_state(config)?
-    ///     .with_session_store(my_store);
-    /// ```
-    #[cfg(feature = "session")]
-    #[must_use]
-    pub fn with_session_store<St>(self, store: St) -> Self
-    where
-        St: tower_sessions::SessionStore + Clone,
-    {
-        let secure = self.config.http.session_secure_cookie;
-        let same_site: SameSite = self.config.http.session_same_site.into();
-        self.apply_session_layer(store, secure, same_site)
     }
 
     /// Sets up path normalization middleware.

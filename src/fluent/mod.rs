@@ -26,6 +26,8 @@ mod oidc_bearer;
 #[cfg(feature = "keycloak")]
 mod oidc_flow;
 mod proxy_oidc;
+#[cfg(feature = "session")]
+mod session_layer;
 #[cfg(any(feature = "session-postgres", feature = "session-redis"))]
 mod session_store;
 mod user_span;

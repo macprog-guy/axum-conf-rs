@@ -5,24 +5,25 @@
 # This replaces the former repo-root `audit.toml`, which cargo-audit never
 # actually read (it only auto-loads `$CARGO_HOME/audit.toml`).
 
+[graph]
+# Check every feature, not just the defaults (which enable almost nothing). The
+# advisories that matter live behind features such as `keycloak` and
+# `opentelemetry`, and a default-features check misses them.
+all-features = true
+
 [advisories]
 version = 2
-# RustSec advisories acknowledged with rationale. Each entry is unmaintained- or
+# RustSec advisories acknowledged with rationale. Each entry is
 # no-fix-available-class, not an exploitable path in this crate. Re-audit this
 # list every release: drop an entry as soon as a dependency upgrade removes the
 # advisory, and open a tracking issue before adding a new long-lived ignore.
 ignore = [
-    # Timing side-channel in `rsa`; hard to exploit and the crate offers no fix.
+    # Marvin attack: timing side-channel in `rsa` private-key operations. Fixed
+    # in `rsa` 0.10, but `openidconnect` 4.1 (latest) still requires `rsa` 0.9.
+    # Not exploitable here: openidconnect only uses `rsa` to VERIFY ID-token
+    # signatures with the provider's public keys; this crate never holds or
+    # uses an RSA private key. Drop once openidconnect moves to `rsa` 0.10.
     "RUSTSEC-2023-0071",
-    # `paste` (via `utoipa-axum`) is unmaintained; no security impact today.
-    "RUSTSEC-2024-0436",
-    # `rustls-pemfile` (via `testcontainers`, dev-only) unmaintained; PEM specs
-    # are stable, so the maintenance risk is acceptable.
-    "RUSTSEC-2025-0134",
-    # `astral-tokio-tar` (via `testcontainers` 0.27, dev-only) unmaintained. It is
-    # only used to build test container images; no upgrade path yet because
-    # `testcontainers-modules` 0.15 (latest) pins `testcontainers` 0.27.
-    "RUSTSEC-2026-0440",
 ]
 
 [licenses]

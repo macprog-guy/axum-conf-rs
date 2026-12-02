@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The old form is still accepted when loading through `Config`, with a deprecation warning.
 
 ### Security
+- **Dependency advisories.** `url` now requires `>= 2.5.9` (RUSTSEC-2026-0592, stack overflow
+  in `Url::origin()`). The lockfile moves `cookie` to 0.18.3 (RUSTSEC-2026-0594) and
+  `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620). `cargo deny` now checks all features, and the
+  `rsa` advisory (RUSTSEC-2023-0071) stays ignored until `openidconnect` moves to `rsa` 0.10; the
+  crate only uses `rsa` to verify signatures with public keys, which the advisory does not affect.
 - **Placeholder values can no longer inject TOML.** A newline in the value of a placeholder
   inside a comment ended the comment and injected keys; a `"` or newline inside a string broke
   out of it. Both are fixed by the new lexer.

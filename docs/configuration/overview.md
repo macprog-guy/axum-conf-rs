@@ -155,6 +155,40 @@ let router = FluentRouter::without_state(config)?;
 config.validate()?;
 ```
 
+## Strict Loading
+
+By default unknown keys are ignored, so a typo such as `[htpp]` or `bind_prot = 80` goes
+unnoticed. (Your app's own settings are flattened into the TOML root, which stops serde's
+`deny_unknown_fields` from working.) Load with `LoadOptions` to catch them:
+
+```rust
+use axum_conf::{AppSection, Config, LoadOptions};
+
+// Reject unknown keys anywhere, with "did you mean" suggestions.
+let config = Config::<MyApp>::from_toml_file_with("prod", &LoadOptions::strict())?;
+
+// Or keep the app's settings in their own [app] table (strict or not).
+let options = LoadOptions::strict().with_app_section(AppSection::Table("app".into()));
+let config = Config::<MyApp>::from_toml_file_with("prod", &options)?;
+```
+
+```text
+unknown configuration keys:
+  - htpp (did you mean `http`?)
+  - http.bind_prot (did you mean `bind_port`?)
+  - database (requires the "postgres" feature)
+```
+
+With `AppSection::Table`, `MyApp` is deserialized from `[app]` alone, so it can use
+`#[serde(deny_unknown_fields)]` itself. Strict mode is off by default in 0.9 and is planned to
+become the default in 1.0.
+
+Limitations: unknown keys inside `[[http.directories]]` entries and `[http.session_store]`
+are not detected, because those types use serde `flatten` / internal tagging.
+
+`Config::check_toml_with(text, resolver, &options)` reports unknown keys together with
+placeholder problems, for a `check-config` command or CI step.
+
 ## Next Steps
 
 - [TOML Reference](toml-reference.md) - Complete configuration schema

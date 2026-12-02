@@ -75,6 +75,15 @@ impl MetricBucketsConfig {
             MetricMatch::Suffix => Matcher::Suffix(name),
         }
     }
+
+    /// `true` when this entry applies to the recorded metric `name`.
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        match self.r#match {
+            MetricMatch::Full => name == self.metric,
+            MetricMatch::Prefix => name.starts_with(&self.metric),
+            MetricMatch::Suffix => name.ends_with(&self.metric),
+        }
+    }
 }
 
 #[cfg(test)]

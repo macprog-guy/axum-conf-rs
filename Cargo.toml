@@ -1,6 +1,6 @@
 [package]
 name = "axum-conf"
-version = "0.8.4"
+version = "0.9.0"
 edition = "2024"
 authors = ["Eric Methot <em@ericmethot.com>"]
 description = "A library to simplify the use of Axum, Tokio and Postgres together using configuration. It comes with batteries included and many features can be feature activated."
@@ -44,10 +44,14 @@ lto = true
 axum = { version = "0.8", features = ["default", "http2"] }
 byte-unit = { version = "5.2", features = ["serde"] }
 http = "1.5"
+# `Body` trait for the shutdown stream cutoff (already in the tree via axum/hyper).
+http-body = "1"
 humantime-serde = "1.1"
 # CIDR matching for the trusted-proxy allow-list (proxy-OIDC header gating).
 ipnet = { version = "2", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
+# Reports keys that deserialization ignored, for strict config loading.
+serde_ignored = "0.1"
 subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["full"] }
@@ -55,7 +59,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 toml = { version = "1.2", features = ["preserve_order"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json", "ansi"] }
-url = "2.5"
+url = "2.5.9"
 uuid = { version = "1", features = ["v7", "serde"] }
 zeroize = { version = "1.9", features = ["derive"] }
 
@@ -80,7 +84,12 @@ axum-prometheus = { version = "0.10", optional = true }
 # `default-features = false`: the type is ungated, and the exporter already
 # enables the features it needs, so we add no extra (e.g. radix_trie) crates.
 metrics-util = { version = "0.20", optional = true, default-features = false }
-tower_governor = { version = "0.8", optional = true }
+# The `metrics` facade itself, for `testing::LocalMetrics` (thread-local recorder).
+# `^0.24` unifies with the version axum-prometheus records through.
+metrics = { version = "0.24", optional = true }
+# `tracing` is an empty feature that adds `KeyExtractor::name`; enabled so the
+# custom client-IP key extractor compiles however the feature unifies.
+tower_governor = { version = "0.8", optional = true, features = ["tracing"] }
 dashmap = { version = "6.2.1", optional = true }
 
 # Required for config parsing (handlebars substitution)
@@ -225,7 +234,7 @@ keycloak = [
     "dep:base64",
     "dep:reqwest-system-roots",
 ]
-session = ["dep:tower-sessions"]
+session = ["dep:tower-sessions", "dep:async-trait"]
 opentelemetry = [
     "dep:tracing-opentelemetry",
     "dep:opentelemetry",
@@ -236,7 +245,7 @@ basic-auth = ["dep:base64"]
 openapi = ["dep:utoipa", "dep:utoipa-scalar", "dep:serde_json"]
 
 # New middleware features - High Impact
-metrics = ["dep:axum-prometheus", "dep:metrics-util"]
+metrics = ["dep:axum-prometheus", "dep:metrics-util", "dep:metrics"]
 rate-limiting = ["dep:tower_governor"]
 security-headers = ["dep:axum-helmet", "dep:helmet-core"]
 deduplication = ["dep:dashmap"]

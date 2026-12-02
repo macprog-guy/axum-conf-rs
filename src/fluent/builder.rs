@@ -1,5 +1,6 @@
 //! Orchestration and router delegation: setup_middleware(), start(), layer(), route(), etc.
 
+use super::hooks::MiddlewareSlot;
 use super::router::FluentRouter;
 use super::shutdown::{ShutdownNotifier, ShutdownPhase};
 use crate::Result;
@@ -58,14 +59,17 @@ where
     ///
     /// The current order (innermost → outermost) is grouped as:
     ///
-    /// 1. **Authentication & routing** — protected static files, OIDC / Basic-Auth / proxy-header
-    ///    authentication (applied as `route_layer`s), public static files, the OIDC login routes,
-    ///    and session handling.
+    /// 1. **Authentication & routing** — protected static files, the username span recorder,
+    ///    OIDC / Basic-Auth / proxy-header authentication (applied as `route_layer`s), public
+    ///    static files, the OIDC login routes, and session handling.
     /// 2. **Request shaping** — deduplication, concurrency limit, payload limit, (de)compression,
     ///    path normalization, sensitive-header redaction, and API versioning.
     /// 3. **Cross-cutting** — CORS, security headers (Helmet), logging, and metrics.
     /// 4. **Operational (outermost)** — readiness, timeout, rate limiting, request id, liveness,
     ///    and panic recovery (the outermost layer — it executes first and catches all inner panics).
+    ///
+    /// Application layers can be inserted at named positions with
+    /// [`with_middleware_at`](Self::with_middleware_at); see [`MiddlewareSlot`].
     ///
     /// The exact, position-by-position order is the `MIDDLEWARE_ORDER` list in
     /// `src/fluent/tests/middleware/ordering.rs`, rendered as a table in `CLAUDE.md`; a doc-sync
@@ -141,53 +145,67 @@ where
         // Protected static files must be added BEFORE auth so route_layer applies to them.
         let router = self.setup_protected_files()?; // position 1
 
-        // Browser login redirect is the innermost route_layer so it runs AFTER all
-        // auth middleware has resolved identity.
+        // Application hooks that need the resolved identity: the innermost
+        // route_layer, so it runs after every auth layer and the login redirect.
+        let router = router.apply_middleware_hooks(MiddlewareSlot::AfterAuth); // position 2
+
+        // Record the username on the span: a route_layer inner to all auth layers.
+        let router = router.setup_user_span(); // position 3
+
+        // Browser login redirect is inner to the auth route_layers so it runs
+        // AFTER all auth middleware has resolved identity.
         #[cfg(feature = "keycloak")]
-        let router = router.setup_browser_login_redirect(); // position 2
+        let router = router.setup_browser_login_redirect(); // position 4
 
         #[cfg(feature = "keycloak")]
-        let router = router.setup_oidc().await?; // position 3 (route_layer)
+        let router = router.setup_oidc().await?; // position 5 (route_layer)
 
         #[cfg(feature = "basic-auth")]
-        let router = router.setup_basic_auth()?; // position 4 (route_layer)
+        let router = router.setup_basic_auth()?; // position 6 (route_layer)
 
-        let router = router.setup_proxy_oidc(); // position 5 (route_layer)
+        let router = router.setup_proxy_oidc(); // position 7 (route_layer)
 
         // Public static files added AFTER auth so they're accessible without authentication.
-        let router = router.setup_public_files()?; // position 6
+        let router = router.setup_public_files()?; // position 8
 
         // OIDC auth code flow routes (login/callback/logout) - public, after auth middleware.
         #[cfg(feature = "keycloak")]
-        let router = router.setup_oidc_routes().await?; // position 7
+        let router = router.setup_oidc_routes().await?; // position 9
 
-        let router = router.setup_user_span(); // position 8 (record username on the span)
+        let router = router.apply_middleware_hooks(MiddlewareSlot::AfterSession); // position 10
 
         // Session handling must wrap auth middleware so sessions are established
         // before session_to_identity middleware reads them.
         #[cfg(feature = "session")]
-        let router = router.setup_session_handling().await?; // position 9
+        let router = router.setup_session_handling().await?; // position 11
 
-        let router = router
-            .setup_deduplication() // position 10
-            .setup_concurrency_limit() // position 11
-            .setup_max_payload_size() // position 12
-            .setup_compression() // position 13
-            .setup_path_normalization() // position 14
-            .setup_sensitive_headers() // position 15
-            .setup_api_versioning(default_api_version) // position 16
-            .setup_cors() // position 17
-            .setup_helmet() // position 18
-            .setup_logging() // position 19
-            .setup_metrics() // position 20
-            .setup_readiness() // position 21 (benefits from timeout/rate limiting)
-            .setup_timeout() // position 22
-            .setup_rate_limiting() // position 23
-            .setup_request_id() // position 24 (early so all requests get IDs)
-            .setup_liveness() // position 25 (always accessible, very early)
-            .setup_catch_panic() // position 26 (outermost - panic recovery)
-            .setup_fallback_files()?; // position 27 (must be last)
+        let mut router = router
+            .apply_middleware_hooks(MiddlewareSlot::BeforeSession) // position 12
+            .setup_deduplication() // position 13
+            .setup_concurrency_limit() // position 14
+            .setup_max_payload_size() // position 15
+            .setup_compression() // position 16
+            .setup_path_normalization() // position 17
+            .setup_sensitive_headers() // position 18
+            .setup_api_versioning(default_api_version) // position 19
+            .setup_cors() // position 20
+            .setup_helmet() // position 21
+            .setup_stream_cutoff() // position 22 (outside compression, inside logging)
+            .apply_middleware_hooks(MiddlewareSlot::InsideRequestSpan) // position 23
+            .setup_logging() // position 24
+            .setup_metrics() // position 25
+            .setup_readiness() // position 26 (benefits from timeout/rate limiting)
+            .setup_timeout() // position 27
+            .setup_rate_limiting() // position 28
+            .apply_middleware_hooks(MiddlewareSlot::Edge) // position 29
+            .setup_allowed_hosts() // position 30 (rejects before rate-limit tokens are spent)
+            .setup_client_ip() // position 31 (resolved before anything that keys on it)
+            .setup_request_id() // position 32 (early so all requests get IDs)
+            .setup_liveness() // position 33 (always accessible, very early)
+            .setup_catch_panic() // position 34 (outermost - panic recovery)
+            .setup_fallback_files()?; // position 35 (must be last)
 
+        router.hooks.applied = true;
         Ok(router)
     }
 
@@ -232,12 +250,39 @@ where
     /// router.setup_middleware().await?.start().await
     /// # }
     /// ```
-    pub async fn start(self) -> Result<()>
+    pub async fn start(
+        #[cfg_attr(not(feature = "metrics"), allow(unused_mut))] mut self,
+    ) -> Result<()>
     where
         State: Clone + Send + Sync + 'static,
     {
         let bind_addr = self.config.http.full_bind_addr();
         let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
+
+        // The separate metrics listener (`[http] metrics_bind_addr`), shut down
+        // with the main server and aborted if `start` returns early.
+        #[cfg(feature = "metrics")]
+        let _metrics_server = match (
+            self.metrics.router.take(),
+            self.config.http.metrics_socket_addr()?,
+        ) {
+            (Some(metrics_router), Some(metrics_addr)) => {
+                let metrics_listener = tokio::net::TcpListener::bind(metrics_addr).await?;
+                tracing::info!("Metrics bound to {}", metrics_addr);
+                let token = self.shutdown_notifier.cancellation_token();
+                Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+                    async move {
+                        if let Err(error) = axum::serve(metrics_listener, metrics_router)
+                            .with_graceful_shutdown(token.cancelled_owned())
+                            .await
+                        {
+                            tracing::error!(%error, "metrics listener failed");
+                        }
+                    },
+                )))
+            }
+            _ => None,
+        };
 
         tracing::info!("Bound to {}", &bind_addr);
         tracing::info!("Waiting for connections");

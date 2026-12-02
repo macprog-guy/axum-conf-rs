@@ -2,6 +2,7 @@
 mod basic_auth;
 #[cfg(feature = "circuit-breaker")]
 mod circuit_breaker;
+mod client_ip;
 mod cors;
 mod dedup;
 mod identity;
@@ -17,6 +18,8 @@ mod staticdir;
 pub use basic_auth::{BasicAuthApiKey, BasicAuthMode, BasicAuthUser, HttpBasicAuthConfig};
 #[cfg(feature = "circuit-breaker")]
 pub use circuit_breaker::{CircuitBreakerConfig, CircuitBreakerTargetConfig};
+pub(crate) use client_ip::canonical as canonical_ip;
+pub use client_ip::{ClientIpSource, HttpClientIpConfig};
 pub use cors::{CorsHeader, CorsMethod, HttpCorsConfig};
 pub use dedup::HttpDeduplicationConfig;
 pub use identity::{AuthMethod, AuthenticatedIdentity, SharedIdentity};
@@ -295,6 +298,37 @@ pub struct HttpConfig {
     #[serde(default)]
     pub session_signing_key: Option<Sensitive<String>>,
 
+    /// Inactivity expiry of a session (default `1h`). This is the session
+    /// layer's default and the expiry an OIDC session gets once login completes.
+    #[cfg(feature = "session")]
+    #[serde(default = "HttpConfig::default_session_ttl", with = "humantime_serde")]
+    pub session_ttl: Duration,
+
+    /// Inactivity expiry of the **anonymous** session the OIDC login route
+    /// creates to hold its PKCE verifier, CSRF state, nonce, and return URL
+    /// (default `10m`, long enough for a login round-trip). A visitor who never
+    /// completes the login leaves a record that expires this soon. Must not
+    /// exceed `session_ttl`.
+    #[cfg(feature = "session")]
+    #[serde(
+        default = "HttpConfig::default_session_anonymous_ttl",
+        with = "humantime_serde"
+    )]
+    pub session_anonymous_ttl: Duration,
+
+    /// Cap on **anonymous** records in the in-memory session store (records
+    /// without the authenticated marker, see [`crate::session`]). When the cap is
+    /// reached, the anonymous record closest to expiry is evicted; authenticated
+    /// records are never evicted. `0` = unlimited.
+    ///
+    /// Default: `10000` when the OIDC auth code flow is enabled, otherwise
+    /// unlimited (without OIDC every session is "anonymous", e.g. a shopping
+    /// cart, and must not be evicted). Ignored by the Postgres and Redis stores,
+    /// which expire records by their TTL.
+    #[cfg(feature = "session")]
+    #[serde(default)]
+    pub session_max_anonymous: Option<usize>,
+
     /// OIDC authentication configuration.
     /// Only included if the "keycloak" feature is enabled.
     /// When None, OIDC authentication is disabled.
@@ -331,6 +365,25 @@ pub struct HttpConfig {
     /// Empty (the default) ⇒ no change vs. the built-in metrics behavior.
     #[serde(default)]
     pub metrics_buckets: Vec<MetricBucketsConfig>,
+
+    /// Default buckets for every histogram recorded through the `metrics` facade
+    /// that has no `metrics_buckets` entry, so it renders as a true histogram
+    /// (`_bucket{le=…}`) rather than a summary.
+    ///
+    /// `None` (the default) uses [`HttpConfig::DEFAULT_METRICS_BUCKETS`], a
+    /// general-purpose latency set in seconds. `[]` opts out: such histograms
+    /// render as summaries, as before 0.9. The built-in response-body-size
+    /// histogram gets byte-scale buckets whenever default buckets are on.
+    #[serde(default)]
+    pub metrics_default_buckets: Option<Vec<f64>>,
+
+    /// Serve `metrics_route` on a separate listener (e.g. `"0.0.0.0:9090"`)
+    /// instead of the main port. The main port then answers `404` for it, so the
+    /// scrape endpoint can be restricted to the monitoring network (for example
+    /// with a Kubernetes `NetworkPolicy`). `metrics_basic_auth` still applies.
+    /// `None` (the default) serves it on the main port.
+    #[serde(default)]
+    pub metrics_bind_addr: Option<String>,
 
     /// Global constant labels added to every exported Prometheus series.
     /// Empty (the default) ⇒ no extra labels. Useful for tagging all series with
@@ -370,8 +423,50 @@ pub struct HttpConfig {
     )]
     pub shutdown_timeout: Duration,
 
-    /// Middleware include/exclude configuration (flattened from `[http.middleware]`).
-    #[serde(flatten)]
+    /// How long after shutdown begins streaming responses (`text/event-stream`,
+    /// or marked with [`LongLivedStream`](crate::LongLivedStream)) are ended, so
+    /// they don't hold graceful shutdown until `shutdown_timeout`. Their clients
+    /// reconnect. Ordinary requests keep draining. Default `"0s"` (end them as
+    /// soon as shutdown begins); `"off"` leaves streams running as before 0.9.
+    #[serde(
+        default = "HttpConfig::default_shutdown_stream_cutoff",
+        deserialize_with = "deserialize_optional_duration_or_off"
+    )]
+    pub shutdown_stream_cutoff: Option<Duration>,
+
+    /// How the client IP is resolved behind reverse proxies (`[http.client_ip]`).
+    /// Defaults to the TCP peer address.
+    #[serde(default)]
+    pub client_ip: HttpClientIpConfig,
+
+    /// Host names this service answers to; a request for any other `Host` is
+    /// rejected with `400`. Exact names, IP literals, or `*.example.com` for any
+    /// subdomain (not the apex). Empty (the default) disables the check.
+    ///
+    /// The liveness, readiness, and (when served on the main port) metrics
+    /// routes are always exempt, because Kubernetes probes and scrapers address
+    /// the pod by IP. `X-Forwarded-Host` is honoured only from a peer in
+    /// `[http.client_ip] trusted_proxies`.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+
+    /// Additional path prefixes exempt from `allowed_hosts`.
+    #[serde(default)]
+    pub allowed_hosts_exempt_paths: Vec<String>,
+
+    /// Middleware include/exclude configuration, from `[http.middleware]`:
+    ///
+    /// ```toml
+    /// [http.middleware]
+    /// exclude = ["rate-limiting"]   # or: include = [...]
+    /// ```
+    ///
+    /// Before 0.9 this field was `#[serde(flatten)]`ed, so the documented
+    /// `[http.middleware]` table was silently ignored and only `Include = [...]` /
+    /// `Exclude = [...]` directly under `[http]` worked. That legacy form is still
+    /// accepted when loading through [`Config`](crate::Config), with a deprecation
+    /// warning.
+    #[serde(default)]
     pub middleware: Option<HttpMiddlewareConfig>,
 }
 
@@ -434,6 +529,40 @@ impl HttpConfig {
         "/ready".into()
     }
 
+    /// Default histogram buckets (seconds) used when `metrics_default_buckets` is unset.
+    pub const DEFAULT_METRICS_BUCKETS: &'static [f64] = &[
+        0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+    ];
+
+    /// The effective default histogram buckets (`None` = summaries).
+    #[cfg(feature = "metrics")]
+    pub(crate) fn effective_metrics_default_buckets(&self) -> Option<Vec<f64>> {
+        match &self.metrics_default_buckets {
+            None => Some(Self::DEFAULT_METRICS_BUCKETS.to_vec()),
+            Some(list) if list.is_empty() => None,
+            Some(list) => Some(list.clone()),
+        }
+    }
+
+    /// The separate metrics listener address, parsed (`None` = main port).
+    ///
+    /// # Errors
+    ///
+    /// When `metrics_bind_addr` is not a valid `ip:port` socket address.
+    pub(crate) fn metrics_socket_addr(&self) -> crate::Result<Option<std::net::SocketAddr>> {
+        self.metrics_bind_addr
+            .as_deref()
+            .map(|addr| {
+                addr.parse().map_err(|_| {
+                    crate::Error::invalid_input(format!(
+                        "[http] metrics_bind_addr must be an ip:port socket address, e.g. \
+                         \"0.0.0.0:9090\" (got \"{addr}\")"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
     fn default_metrics_route() -> String {
         "/metrics".into()
     }
@@ -452,8 +581,40 @@ impl HttpConfig {
         1
     }
 
+    fn default_shutdown_stream_cutoff() -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
     fn default_shutdown_timeout() -> Duration {
         Duration::from_secs(30)
+    }
+
+    #[cfg(feature = "session")]
+    fn default_session_ttl() -> Duration {
+        Duration::from_secs(3600)
+    }
+
+    #[cfg(feature = "session")]
+    fn default_session_anonymous_ttl() -> Duration {
+        Duration::from_secs(600)
+    }
+
+    /// The effective anonymous-record cap of the in-memory store (`None` = unlimited).
+    #[cfg(feature = "session")]
+    pub(crate) fn effective_session_max_anonymous(&self) -> Option<usize> {
+        #[cfg(feature = "keycloak")]
+        let auth_code_flow = self
+            .oidc
+            .as_ref()
+            .is_some_and(HttpOidcConfig::auth_code_flow_enabled);
+        #[cfg(not(feature = "keycloak"))]
+        let auth_code_flow = false;
+        match self.session_max_anonymous {
+            Some(0) => None,
+            Some(max) => Some(max),
+            None if auth_code_flow => Some(10_000),
+            None => None,
+        }
     }
 
     #[cfg(feature = "session")]
@@ -504,6 +665,33 @@ impl HttpConfig {
         #[cfg(feature = "basic-auth")]
         if let Some(basic_auth_config) = &self.basic_auth {
             basic_auth_config.validate()?;
+        }
+
+        self.client_ip.validate()?;
+        for host in &self.allowed_hosts {
+            crate::fluent::HostPattern::parse(host).map_err(crate::Error::invalid_input)?;
+        }
+
+        if let Some(buckets) = &self.metrics_default_buckets
+            && (buckets.iter().any(|b| !b.is_finite()) || buckets.windows(2).any(|w| w[0] >= w[1]))
+        {
+            return Err(crate::Error::invalid_input(
+                "[http] metrics_default_buckets must be finite and strictly increasing \
+                 (or [] to render histograms as summaries).",
+            ));
+        }
+
+        if let Some(metrics_addr) = self.metrics_socket_addr()? {
+            let same_port = metrics_addr.port() == self.bind_port;
+            let main_ip = self.bind_addr.parse::<std::net::IpAddr>().ok();
+            let overlapping_ip = main_ip.is_none_or(|ip| {
+                ip == metrics_addr.ip() || ip.is_unspecified() || metrics_addr.ip().is_unspecified()
+            });
+            if same_port && overlapping_ip {
+                return Err(crate::Error::invalid_input(
+                    "[http] metrics_bind_addr must differ from the main bind address and port.",
+                ));
+            }
         }
 
         // `metrics_basic_auth` is deliberately independent of `basic_auth`/`oidc`: it is
@@ -600,6 +788,20 @@ impl HttpConfig {
             ));
         }
 
+        #[cfg(feature = "session")]
+        {
+            if self.session_ttl.is_zero() || self.session_anonymous_ttl.is_zero() {
+                return Err(crate::Error::invalid_input(
+                    "session_ttl and session_anonymous_ttl must be greater than zero.",
+                ));
+            }
+            if self.session_anonymous_ttl > self.session_ttl {
+                return Err(crate::Error::invalid_input(
+                    "session_anonymous_ttl must not exceed session_ttl.",
+                ));
+            }
+        }
+
         // An external session store persists records outside the process, so they
         // must be HMAC-tagged with a stable, operator-supplied key (fail closed).
         #[cfg(feature = "session")]
@@ -684,6 +886,12 @@ impl Default for HttpConfig {
             session_store: SessionStoreConfig::default(),
             #[cfg(feature = "session")]
             session_signing_key: None,
+            #[cfg(feature = "session")]
+            session_ttl: Self::default_session_ttl(),
+            #[cfg(feature = "session")]
+            session_anonymous_ttl: Self::default_session_anonymous_ttl(),
+            #[cfg(feature = "session")]
+            session_max_anonymous: None,
             #[cfg(feature = "keycloak")]
             oidc: None,
             #[cfg(feature = "basic-auth")]
@@ -693,11 +901,17 @@ impl Default for HttpConfig {
             proxy_oidc: None,
             cors: None,
             metrics_buckets: Vec::new(),
+            metrics_default_buckets: None,
+            metrics_bind_addr: None,
             metrics_global_labels: std::collections::BTreeMap::new(),
             metrics_idle_timeout: None,
             metrics_upkeep_timeout: None,
             deduplication: None,
             shutdown_timeout: Self::default_shutdown_timeout(),
+            shutdown_stream_cutoff: Self::default_shutdown_stream_cutoff(),
+            client_ip: HttpClientIpConfig::default(),
+            allowed_hosts: Vec::new(),
+            allowed_hosts_exempt_paths: Vec::new(),
             middleware: None,
         }
     }
@@ -763,6 +977,22 @@ impl<'de> Deserialize<'de> for HttpXFrameConfig {
         };
         Ok(HttpXFrameConfig(x_frame_options))
     }
+}
+
+/// Deserializes a human-readable duration (`"5s"`) or `"off"` (`None`).
+fn deserialize_optional_duration_or_off<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Duration>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.trim().eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    humantime_serde::re::humantime::parse_duration(value.trim())
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 #[cfg(test)]
@@ -851,6 +1081,41 @@ mod tests {
             .validate()
             .expect_err("basic_auth + bearer-only oidc must still be rejected");
         assert!(err.to_string().contains("Cannot configure both"));
+    }
+
+    #[test]
+    fn metrics_default_buckets_are_validated() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.metrics_default_buckets = Some(vec![0.1, 0.1]);
+        assert!(config.http.validate().is_err());
+        config.http.metrics_default_buckets = Some(vec![0.1, f64::NAN]);
+        assert!(config.http.validate().is_err());
+        config.http.metrics_default_buckets = Some(vec![]);
+        assert!(config.http.validate().is_ok());
+        config.http.metrics_default_buckets = Some(vec![0.1, 1.0]);
+        assert!(config.http.validate().is_ok());
+    }
+
+    #[test]
+    fn metrics_bind_addr_is_validated() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.bind_addr = "0.0.0.0".into();
+        config.http.bind_port = 3000;
+        config.http.metrics_bind_addr = Some("not an addr".into());
+        assert!(config.http.validate().is_err());
+        config.http.metrics_bind_addr = Some("127.0.0.1:3000".into());
+        assert!(
+            config.http.validate().is_err(),
+            "same port as an unspecified main bind"
+        );
+        config.http.metrics_bind_addr = Some("0.0.0.0:9090".into());
+        assert!(config.http.validate().is_ok());
+        config.http.bind_addr = "127.0.0.1".into();
+        config.http.metrics_bind_addr = Some("10.0.0.1:3000".into());
+        assert!(
+            config.http.validate().is_ok(),
+            "same port, different address"
+        );
     }
 
     #[cfg(feature = "session")]

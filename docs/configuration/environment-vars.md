@@ -100,19 +100,94 @@ export OTEL_EXPORTER_OTLP_ENDPOINT="http://tempo:4317"
 
 ## Missing Variables
 
-If an environment variable is not set, it's replaced with an empty string:
+An unset variable is an **error**. Loading fails with a configuration error that lists
+**every** missing variable with its line and column, so one run shows everything to fix:
+
+```text
+2 configuration placeholder errors:
+  - DATABASE_URL (line 2, column 8): environment variable is not set (...)
+  - OIDC_CLIENT_SECRET (line 30, column 18): environment variable is not set (...)
+```
+
+Make a variable optional explicitly:
 
 ```toml
-[database]
-url = "{{ UNDEFINED_VAR }}"
+[http]
+bind_addr = "{{ BIND_ADDR | "0.0.0.0" }}"   # default used when BIND_ADDR is unset
+bind_port = {{ PORT:int | 3000 }}           # bare defaults work too
+metrics_route = "/metrics{{ SUFFIX? }}"      # optional: unset becomes ""
 ```
 
-Results in:
-```
-url = ""
+Defaults are double-quoted (with `\"` and `\\` escapes) or a bare token. `?` is only allowed
+inside a string, since an empty bare value is not valid TOML.
+
+> **Upgrading from 0.8.** Before 0.9 an unset variable silently became `""`. Add a default or
+> `?` where that was intended. As a temporary escape hatch, `AXUM_CONF_LEGACY_PLACEHOLDERS=1`
+> restores the old behaviour with a deprecation warning; it will be removed in 0.10.
+
+## Typed Placeholders
+
+A placeholder in a bare position (not inside quotes) must be a single TOML scalar: an
+integer, float, boolean or datetime. Annotate the type to have it checked:
+
+| Syntax | Accepts | Inserted as |
+| --- | --- | --- |
+| `{{ PORT:int }}` | a TOML integer | the integer |
+| `{{ RATIO:float }}` | a float or integer | a float (`2` becomes `2.0`) |
+| `{{ DEBUG:bool }}` | `true` / `false` | the boolean |
+| `{{ NAME:str }}` | any text | in a bare position, a quoted, escaped string |
+
+```toml
+[http]
+bind_port = {{ PORT:int }}             # PORT=80a  →  "PORT (line 2, column 13): value is not a valid int"
+max_requests_per_sec = {{ RPS:int | 100 }}
 ```
 
-This will likely cause a validation error, which helps catch missing configuration early.
+Types are checked inside strings too (`"{{ PORT:int }}"` must still hold an integer).
+
+## Safety Rules
+
+Substitution understands TOML, so a value can never add keys or tables:
+
+- **Comments are skipped.** `# token = {{ TOKEN }}` is left untouched, even when `TOKEN` is
+  unset or holds a newline.
+- **Basic strings** (`"..."`, `"""..."""`): the value is TOML-escaped (`"`, `\`, newlines and
+  control characters).
+- **Literal strings** (`'...'`, `'''...'''`): literal strings have no escapes, so a value that
+  contains a `'` (or a newline in `'...'`) is rejected. Use a basic string instead.
+- **Bare values**: must be a single scalar, as above.
+- **Keys and table headers** may not contain placeholders.
+- **Substitution is a single pass**: a value containing `{{ OTHER }}` is inserted literally.
+- **Values never appear in error messages.**
+
+A `{{` that is not followed by an upper-case name is ordinary text. Once a name is seen the
+placeholder must be well formed, so `{{ PORT:integer }}` is reported instead of left in place.
+
+## Checking a File Without Loading It
+
+The scanner and a dry run are public, so tools such as a `check-config` command need no lexer
+of their own:
+
+```rust
+use axum_conf::{Config, placeholders::{placeholders, dry_run}};
+
+let text = std::fs::read_to_string("config/prod.toml")?;
+
+// Every placeholder with its name, line/column, context, type and fallback.
+for p in placeholders(&text)? {
+    println!("{} at {}:{} ({}, {})", p.name, p.line, p.column, p.context, p.ty);
+}
+
+// How each one would resolve, without the values.
+let report = dry_run(&text, |name| std::env::var(name).ok());
+
+// Placeholders *and* structure. With no environment (e.g. in CI), type-correct
+// stand-ins are used so the shape is still checked.
+let check = Config::<()>::check_toml(&text, |name| std::env::var(name).ok());
+if !check.is_ok() {
+    eprintln!("{:?}", check);
+}
+```
 
 ## Kubernetes Integration
 

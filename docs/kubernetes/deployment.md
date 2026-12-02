@@ -446,3 +446,39 @@ spec:
 - [Health Checks](health-checks.md) - Probe configuration
 - [Graceful Shutdown](graceful-shutdown.md) - Termination handling
 - [Troubleshooting](../troubleshooting.md) - Common issues
+
+## Restricting the Metrics Port
+
+With `[http] metrics_bind_addr = "0.0.0.0:9090"`, `/metrics` is served only on port 9090. Expose it
+as a named container port and allow only the monitoring namespace to reach it:
+
+```yaml
+# In the Deployment's container spec
+ports:
+  - name: http
+    containerPort: 8080
+  - name: metrics
+    containerPort: 9090
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: my-service-metrics
+spec:
+  podSelector:
+    matchLabels:
+      app: my-service
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8080          # application traffic, unrestricted here
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: 9090          # scrapes only from the monitoring namespace
+```
+
+A `ServiceMonitor` (Prometheus Operator) can then target the `metrics` port by name.
+

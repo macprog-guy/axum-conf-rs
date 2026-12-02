@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(any(
     feature = "rate-limiting",
     feature = "deduplication",
-    feature = "session-postgres"
+    feature = "session"
 ))]
 use tokio_util::task::AbortOnDropHandle;
 
@@ -26,7 +26,7 @@ use {
 #[cfg(any(
     feature = "rate-limiting",
     feature = "deduplication",
-    feature = "session-postgres"
+    feature = "session"
 ))]
 #[derive(Default)]
 pub(crate) struct TaskGuards {
@@ -36,8 +36,8 @@ pub(crate) struct TaskGuards {
     /// Request-deduplication expired-entry cleanup task.
     #[cfg(feature = "deduplication")]
     pub(crate) dedup_cleanup: Option<AbortOnDropHandle<()>>,
-    /// Postgres session-store expired-row sweep task.
-    #[cfg(feature = "session-postgres")]
+    /// Session-store expired-record sweep task (in-memory or Postgres store).
+    #[cfg(feature = "session")]
     pub(crate) session_cleanup: Option<AbortOnDropHandle<()>>,
 }
 
@@ -99,7 +99,7 @@ pub struct FluentRouter<State = ()> {
     #[cfg(any(
         feature = "rate-limiting",
         feature = "deduplication",
-        feature = "session-postgres"
+        feature = "session"
     ))]
     pub(crate) task_guards: TaskGuards,
     pub(crate) panic_channel: Option<tokio::sync::mpsc::Sender<String>>,
@@ -116,6 +116,21 @@ pub struct FluentRouter<State = ()> {
     /// Retained OpenTelemetry tracer provider, flushed during graceful shutdown.
     #[cfg(feature = "opentelemetry")]
     pub(crate) otel_provider: Option<opentelemetry_sdk::trace::SdkTracerProvider>,
+    /// Application layers registered with `with_middleware_at`.
+    pub(crate) hooks: super::hooks::Hooks<State>,
+    /// Injected recorder handle and the separate metrics listener's router.
+    #[cfg(feature = "metrics")]
+    pub(crate) metrics: MetricsParts,
+}
+
+/// Metrics state carried by [`FluentRouter`].
+#[cfg(feature = "metrics")]
+#[derive(Default)]
+pub(crate) struct MetricsParts {
+    /// A handle injected with `with_metrics_handle` (not installed globally).
+    pub(crate) handle: Option<axum_prometheus::metrics_exporter_prometheus::PrometheusHandle>,
+    /// The router for `metrics_bind_addr`, served by `start`.
+    pub(crate) router: Option<Router>,
 }
 
 impl FluentRouter {
@@ -231,7 +246,7 @@ where
             #[cfg(any(
                 feature = "rate-limiting",
                 feature = "deduplication",
-                feature = "session-postgres"
+                feature = "session"
             ))]
             task_guards: TaskGuards::default(),
             panic_channel: None,
@@ -244,6 +259,9 @@ where
             circuit_breaker_registry,
             #[cfg(feature = "opentelemetry")]
             otel_provider: None,
+            hooks: super::hooks::Hooks::default(),
+            #[cfg(feature = "metrics")]
+            metrics: MetricsParts::default(),
         };
 
         // Note: fallback static files are wired by `setup_middleware`, which must

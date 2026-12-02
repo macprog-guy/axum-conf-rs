@@ -149,3 +149,102 @@ async fn secure_with_basic_auth_works_for_arbitrary_routes() {
         .unwrap();
     assert_eq!(unrelated.status(), 200);
 }
+
+/// With `metrics_bind_addr`, the scrape route is not on the main router; it is
+/// handed out by `take_metrics_router` (and served by `start`).
+#[tokio::test]
+async fn separate_listener_moves_the_route_off_the_main_router() {
+    let mut config = create_test_config();
+    config.http.with_metrics = true;
+    config.http.metrics_bind_addr = Some("127.0.0.1:19090".to_string());
+    config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![
+        HttpMiddleware::RateLimiting,
+    ]));
+    let metrics = crate::testing::LocalMetrics::new(&config.http);
+
+    let mut router = FluentRouter::without_state(config)
+        .expect("router builds")
+        .route("/hello", get(|| async { "hi" }))
+        .with_metrics_handle(metrics.handle())
+        .setup_metrics();
+    let metrics_router = router.take_metrics_router().expect("metrics router");
+    assert!(router.take_metrics_router().is_none(), "taken once");
+    let app = router.into_inner();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/hello")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        404,
+        "the main router must not serve /metrics"
+    );
+
+    let resp = metrics_router
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("http_requests_total"), "{body}");
+}
+
+/// Default buckets give the response-body-size histogram byte-scale buckets.
+#[tokio::test]
+async fn response_body_size_uses_byte_buckets() {
+    let mut config = create_test_config();
+    config.http.with_metrics = true;
+    config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![
+        HttpMiddleware::RateLimiting,
+    ]));
+    let metrics = crate::testing::LocalMetrics::new(&config.http);
+    let app = FluentRouter::without_state(config)
+        .expect("router builds")
+        .route("/hello", get(|| async { "hi" }))
+        .with_metrics_handle(metrics.handle())
+        .setup_metrics()
+        .into_inner();
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/hello")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    // The body size is recorded once the body has been read.
+    axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let out = metrics.render();
+    assert!(
+        out.contains("response_body_size_bucket") && out.contains("le=\"1024\""),
+        "{out}"
+    );
+}

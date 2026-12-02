@@ -19,6 +19,8 @@ mod basic_auth;
 mod browser_redirect;
 #[cfg(feature = "deduplication")]
 mod dedup;
+#[cfg(feature = "session")]
+mod memory_store;
 #[cfg(feature = "keycloak")]
 mod oidc_bearer;
 #[cfg(feature = "keycloak")]
@@ -29,18 +31,26 @@ mod session_store;
 mod user_span;
 
 // New submodules containing split implementation
+mod allowed_hosts;
 mod auth;
 mod builder;
+mod client_ip;
 mod control;
 mod features;
-mod observability;
+mod hooks;
+pub(crate) mod observability;
 mod readiness;
 mod request;
 mod router;
 mod shutdown;
+mod stream_cutoff;
 
 // Re-export FluentRouter - the main public type
+pub(crate) use allowed_hosts::HostPattern;
+pub use client_ip::ClientIp;
+pub use hooks::MiddlewareSlot;
 pub use router::FluentRouter;
+pub use stream_cutoff::LongLivedStream;
 
 // Re-export the application readiness hook types
 pub use readiness::Readiness;

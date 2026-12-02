@@ -1,7 +1,7 @@
 //! Observability middleware: logging, metrics, and OpenTelemetry tracing.
 
 use super::router::FluentRouter;
-use crate::HttpMiddleware;
+use crate::{HttpMiddleware, LogQuery};
 
 use {axum::body::Body, http::Request, tower_http::trace::TraceLayer as TowerHTTPLayer};
 
@@ -20,19 +20,72 @@ use {
     tracing_opentelemetry::OpenTelemetrySpanExt,
 };
 
-/// Configures a Prometheus builder from the customized metrics settings.
-///
-/// Replicates `axum-prometheus`'s default handle exactly for the built-in HTTP
-/// duration histogram — matching on the **prefixed** metric name, because the
-/// metrics layer records its own duration series under the prefixed key — then
-/// layers the user's per-metric buckets, global labels, and idle timeout on top.
-/// Fallible bucket calls are threaded with `?`; the only error they return is the
-/// empty-bucket case, which the loop pre-guards.
+/// The `http_request` span created by the logging layer, stored in the request
+/// extensions so inner middleware can record fields on it even when another
+/// layer (for example the session layer's `call` span) has entered a child span.
+#[derive(Clone, Debug)]
+pub(crate) struct RequestSpan(pub(crate) tracing::Span);
+
+/// Stores the current (`http_request`) span in the request extensions.
+async fn capture_request_span(
+    mut request: Request<Body>,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    request
+        .extensions_mut()
+        .insert(RequestSpan(tracing::Span::current()));
+    next.run(request).await
+}
+
+/// Byte-scale buckets for the built-in response-body-size histogram, used
+/// whenever default histogram buckets are on (seconds would be meaningless).
 #[cfg(feature = "metrics")]
-fn configure_metrics_recorder(
-    buckets: &[crate::MetricBucketsConfig],
-    global_labels: std::collections::BTreeMap<String, String>,
-    idle_timeout: Option<std::time::Duration>,
+const BODY_SIZE_BUCKETS: &[f64] = &[
+    64.0,
+    256.0,
+    1024.0,
+    4096.0,
+    16384.0,
+    65536.0,
+    262_144.0,
+    1_048_576.0,
+    4_194_304.0,
+    16_777_216.0,
+];
+
+/// Every name a built-in axum-prometheus metric can be recorded under: the
+/// prefixed name once the layer has set it, the name this crate's prefix gives
+/// (for recorders built before any layer, e.g. `LocalMetrics`), and the
+/// unprefixed default.
+#[cfg(feature = "metrics")]
+fn builtin_metric_names(
+    prefixed: &std::sync::OnceLock<String>,
+    unprefixed: &str,
+    suffix: &str,
+) -> Vec<String> {
+    let mut names = vec![
+        format!("{}_{suffix}", env!("CARGO_PKG_NAME")),
+        unprefixed.to_string(),
+    ];
+    if let Some(name) = prefixed.get()
+        && !names.contains(name)
+    {
+        names.insert(0, name.clone());
+    }
+    names
+}
+
+/// Configures a Prometheus builder from the metrics settings.
+///
+/// Replicates `axum-prometheus`'s default handle for the built-in HTTP duration
+/// histogram — matching on the **prefixed** metric name, because the metrics
+/// layer records its own duration series under the prefixed key — then layers
+/// the per-metric buckets, default buckets, global labels, and idle timeout on
+/// top. The only error the bucket calls return is the empty-bucket case, which
+/// is pre-guarded.
+#[cfg(feature = "metrics")]
+pub(crate) fn configure_metrics_recorder(
+    settings: &MetricsRecorderSettings,
 ) -> std::result::Result<
     axum_prometheus::metrics_exporter_prometheus::PrometheusBuilder,
     axum_prometheus::metrics_exporter_prometheus::BuildError,
@@ -40,23 +93,21 @@ fn configure_metrics_recorder(
     use axum_prometheus::metrics_exporter_prometheus::{Matcher, PrometheusBuilder};
     use metrics_util::MetricKindMask;
 
-    // (1) Preserve the built-in duration histogram EXACTLY as the default handle
-    //     does — matching on the PREFIXED name. `with_prefix` populates this
-    //     global before this closure runs; the metrics layer records its own
-    //     duration series under that prefixed key, so the matcher must use it.
-    let duration_name = axum_prometheus::PREFIXED_HTTP_REQUESTS_DURATION_SECONDS
-        .get()
-        .map(String::as_str)
-        .unwrap_or(axum_prometheus::AXUM_HTTP_REQUESTS_DURATION_SECONDS)
-        .to_string();
-    let mut recorder = PrometheusBuilder::new().set_buckets_for_metric(
-        Matcher::Full(duration_name),
-        axum_prometheus::utils::SECONDS_DURATION_BUCKETS,
-    )?;
+    // (1) The built-in duration histogram, exactly as the default handle does.
+    let mut recorder = PrometheusBuilder::new();
+    for name in builtin_metric_names(
+        &axum_prometheus::PREFIXED_HTTP_REQUESTS_DURATION_SECONDS,
+        axum_prometheus::AXUM_HTTP_REQUESTS_DURATION_SECONDS,
+        "http_requests_duration_seconds",
+    ) {
+        recorder = recorder.set_buckets_for_metric(
+            Matcher::Full(name),
+            axum_prometheus::utils::SECONDS_DURATION_BUCKETS,
+        )?;
+    }
 
-    // (2) Per-metric custom buckets. Empty lists are skipped (the only error
-    //     `set_buckets_for_metric` returns is the empty-bucket case).
-    for cfg in buckets {
+    // (2) Per-metric custom buckets. Empty lists are skipped.
+    for cfg in &settings.buckets {
         if cfg.buckets.is_empty() {
             tracing::warn!(
                 metric = %cfg.metric,
@@ -67,48 +118,69 @@ fn configure_metrics_recorder(
         recorder = recorder.set_buckets_for_metric(cfg.to_matcher(), &cfg.buckets)?;
     }
 
-    // (3) Global constant labels (consumed by value — no clone).
-    for (key, value) in global_labels {
+    // (3) Default buckets for every other histogram, so facade histograms render
+    //     as histograms rather than summaries. The response-body-size histogram
+    //     gets byte-scale buckets unless the user configured it.
+    if let Some(default_buckets) = settings.default_buckets.as_deref()
+        && !default_buckets.is_empty()
+    {
+        for name in builtin_metric_names(
+            &axum_prometheus::PREFIXED_HTTP_RESPONSE_BODY_SIZE,
+            axum_prometheus::AXUM_HTTP_RESPONSE_BODY_SIZE,
+            "http_response_body_size",
+        ) {
+            if !settings.buckets.iter().any(|cfg| cfg.matches(&name)) {
+                recorder =
+                    recorder.set_buckets_for_metric(Matcher::Full(name), BODY_SIZE_BUCKETS)?;
+            }
+        }
+        recorder = recorder.set_buckets(default_buckets)?;
+    }
+
+    // (4) Global constant labels.
+    for (key, value) in &settings.global_labels {
         recorder = recorder.add_global_label(key, value);
     }
 
-    // (4) Idle eviction across all metric kinds (opt-in).
-    if let Some(timeout) = idle_timeout {
+    // (5) Idle eviction across all metric kinds (opt-in).
+    if let Some(timeout) = settings.idle_timeout {
         recorder = recorder.idle_timeout(MetricKindMask::ALL, Some(timeout));
     }
 
     Ok(recorder)
 }
 
-/// Builds and installs the customized Prometheus recorder, returning its handle.
-///
-/// On a configuration error (unreachable in practice — see
-/// [`configure_metrics_recorder`]) it logs and falls back to a plain recorder.
-/// On a double-install it logs a warning and returns a throwaway handle so
-/// `/metrics` still renders (empty) instead of panicking — strictly more robust
-/// than the default handle, which `.expect()`s on `set_global_recorder`.
+/// Configures the builder, falling back to a plain one on a (practically
+/// unreachable) configuration error.
 #[cfg(feature = "metrics")]
-fn build_custom_metrics_recorder(
-    buckets: &[crate::MetricBucketsConfig],
-    global_labels: std::collections::BTreeMap<String, String>,
-    idle_timeout: Option<std::time::Duration>,
-    upkeep_timeout: Option<std::time::Duration>,
+fn metrics_builder(
+    settings: &MetricsRecorderSettings,
+) -> axum_prometheus::metrics_exporter_prometheus::PrometheusBuilder {
+    configure_metrics_recorder(settings).unwrap_or_else(|error| {
+        tracing::error!(
+            %error,
+            "failed to configure custom Prometheus metrics; using a plain recorder"
+        );
+        axum_prometheus::metrics_exporter_prometheus::PrometheusBuilder::new()
+    })
+}
+
+/// Builds and installs the process-wide Prometheus recorder, returning its handle.
+///
+/// On a double-install it logs a warning and returns a throwaway handle so
+/// `/metrics` still renders (empty) instead of panicking.
+#[cfg(feature = "metrics")]
+fn install_metrics_recorder(
+    settings: &MetricsRecorderSettings,
 ) -> axum_prometheus::metrics_exporter_prometheus::PrometheusHandle {
     use axum_prometheus::metrics_exporter_prometheus::PrometheusBuilder;
 
-    let recorder =
-        configure_metrics_recorder(buckets, global_labels, idle_timeout).unwrap_or_else(|error| {
-            tracing::error!(
-                %error,
-                "failed to configure custom Prometheus metrics; using a plain recorder"
-            );
-            PrometheusBuilder::new()
-        });
-
-    match recorder.install_recorder() {
+    match metrics_builder(settings).install_recorder() {
         Ok(handle) => {
             let upkeep_handle = handle.clone();
-            let interval = upkeep_timeout.unwrap_or(std::time::Duration::from_secs(5));
+            let interval = settings
+                .upkeep_timeout
+                .unwrap_or(std::time::Duration::from_secs(5));
             tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(interval).await;
@@ -128,14 +200,24 @@ fn build_custom_metrics_recorder(
     }
 }
 
+/// Builds a Prometheus recorder **without** installing it globally (for
+/// [`crate::testing::LocalMetrics`]).
+#[cfg(feature = "metrics")]
+pub(crate) fn build_local_recorder(
+    http: &crate::HttpConfig,
+) -> axum_prometheus::metrics_exporter_prometheus::PrometheusRecorder {
+    metrics_builder(&MetricsRecorderSettings::from_config(http)).build_recorder()
+}
+
 /// The recorder-affecting settings a Prometheus recorder was installed with.
 ///
 /// Kept next to the installed handle so a later call with different settings can
 /// be detected and reported (the recorder is fixed at install time).
 #[cfg(feature = "metrics")]
 #[derive(Debug, Clone, PartialEq)]
-struct MetricsRecorderSettings {
+pub(crate) struct MetricsRecorderSettings {
     buckets: Vec<crate::MetricBucketsConfig>,
+    default_buckets: Option<Vec<f64>>,
     global_labels: std::collections::BTreeMap<String, String>,
     idle_timeout: Option<std::time::Duration>,
     upkeep_timeout: Option<std::time::Duration>,
@@ -146,19 +228,11 @@ impl MetricsRecorderSettings {
     fn from_config(http: &crate::HttpConfig) -> Self {
         Self {
             buckets: http.metrics_buckets.clone(),
+            default_buckets: http.effective_metrics_default_buckets(),
             global_labels: http.metrics_global_labels.clone(),
             idle_timeout: http.metrics_idle_timeout,
             upkeep_timeout: http.metrics_upkeep_timeout,
         }
-    }
-
-    /// `true` when any opt-in customization is set. When nothing is configured the
-    /// byte-for-byte default recorder (identical to releases before 0.7.1) is used.
-    fn is_custom(&self) -> bool {
-        !self.buckets.is_empty()
-            || !self.global_labels.is_empty()
-            || self.idle_timeout.is_some()
-            || self.upkeep_timeout.is_some()
     }
 }
 
@@ -184,11 +258,14 @@ fn metrics_path(http: &crate::HttpConfig) -> &'static str {
         .as_str()
 }
 
-/// Builds the metrics layer and returns it with the process-wide recorder handle,
-/// installing the recorder on first use and reusing it afterwards.
+/// Builds the metrics layer and returns it with a recorder handle: `injected`
+/// when given (a recorder that is not installed globally, see
+/// [`FluentRouter::with_metrics_handle`]), otherwise the process-wide recorder,
+/// installed on first use and reused afterwards.
 #[cfg(feature = "metrics")]
 fn metrics_pair(
     http: &crate::HttpConfig,
+    injected: Option<axum_prometheus::metrics_exporter_prometheus::PrometheusHandle>,
 ) -> (
     axum_prometheus::PrometheusMetricLayer<'static>,
     axum_prometheus::metrics_exporter_prometheus::PrometheusHandle,
@@ -212,29 +289,23 @@ fn metrics_pair(
         builder = builder.with_prefix(PACKAGE_NAME);
     }
 
+    if let Some(handle) = injected {
+        return builder.with_metrics_from_fn(move || handle).build_pair();
+    }
+
     // `with_metrics_from_fn` invokes the closure SYNCHRONOUSLY, after
     // `with_prefix` has populated the prefix globals. Installing inside
     // `get_or_init` makes the install-and-store step race-free.
     builder
         .with_metrics_from_fn(|| {
-            let (handle, installed) = INSTALLED_METRICS.get_or_init(|| {
-                let handle = if settings.is_custom() {
-                    build_custom_metrics_recorder(
-                        &settings.buckets,
-                        settings.global_labels.clone(),
-                        settings.idle_timeout,
-                        settings.upkeep_timeout,
-                    )
-                } else {
-                    axum_prometheus::Handle::default().0
-                };
-                (handle, settings.clone())
-            });
+            let (handle, installed) = INSTALLED_METRICS
+                .get_or_init(|| (install_metrics_recorder(&settings), settings.clone()));
             if *installed != settings {
                 tracing::warn!(
                     "a Prometheus recorder is already installed with different metrics settings \
-                     (metrics_buckets / metrics_global_labels / metrics_idle_timeout / \
-                     metrics_upkeep_timeout); reusing it and ignoring the new settings"
+                     (metrics_buckets / metrics_default_buckets / metrics_global_labels / \
+                     metrics_idle_timeout / metrics_upkeep_timeout); reusing it and ignoring the \
+                     new settings"
                 );
             }
             handle.clone()
@@ -291,7 +362,9 @@ where
         axum_prometheus::PrometheusMetricLayer<'static>,
         axum_prometheus::metrics_exporter_prometheus::PrometheusHandle,
     )> {
-        self.http.with_metrics.then(|| metrics_pair(&self.http))
+        self.http
+            .with_metrics
+            .then(|| metrics_pair(&self.http, None))
     }
 }
 
@@ -316,19 +389,22 @@ where
     /// metrics_route = "/metrics"
     /// ```
     ///
-    /// # Customization (opt-in)
+    /// # Customization
     ///
-    /// By default the recorder is built exactly as in prior releases. Setting any
-    /// of the following `[http]` fields switches to a customized recorder; the
-    /// built-in HTTP duration histogram is always preserved:
+    /// The built-in HTTP duration histogram is always preserved. The `[http]`
+    /// fields below shape the recorder:
     ///
-    /// - `metrics_buckets` — per-metric histogram bucket overrides. Turns a metric
-    ///   recorded via the global `metrics` facade into a true bucketed histogram
-    ///   (`_bucket{le=…}`) instead of the default summary. The `metric` name is the
+    /// - `metrics_default_buckets` — default buckets for every histogram recorded
+    ///   through the `metrics` facade, so it renders as a bucketed histogram
+    ///   (`_bucket{le=…}`). Defaults to a latency set in seconds; `[]` renders such
+    ///   histograms as summaries (the pre-0.9 behaviour).
+    /// - `metrics_buckets` — per-metric bucket overrides. The `metric` name is the
     ///   **raw** recorded name (facade metrics are *not* `axum_conf_`-prefixed).
     /// - `metrics_global_labels` — constant labels added to every exported series.
     /// - `metrics_idle_timeout` — evict metrics not updated within the duration.
     /// - `metrics_upkeep_timeout` — interval of the recorder upkeep loop (default 5s).
+    /// - `metrics_bind_addr` — serve `metrics_route` on its own listener (see
+    ///   [`take_metrics_router`](Self::take_metrics_router)).
     ///
     /// ```toml
     /// [[http.metrics_buckets]]
@@ -339,52 +415,81 @@ where
     /// service = "widget"
     /// ```
     ///
-    /// **Backward compatibility:** when none of these are set, `/metrics` output is
-    /// byte-for-byte identical to releases before 0.7.1.
+    /// # Tests
     ///
-    /// # Note
-    ///
-    /// Disable metrics in tests to avoid conflicts with the global Prometheus registry:
-    /// ```rust
-    /// # use axum_conf::Config;
-    /// let mut config: Config = Config::default();
-    /// config.http.with_metrics = false;
-    /// ```
+    /// The recorder is process-global. To test with metrics on, use
+    /// [`LocalMetrics`](crate::testing::LocalMetrics) with
+    /// [`with_metrics_handle`](Self::with_metrics_handle), which installs nothing
+    /// globally.
     #[cfg(feature = "metrics")]
     #[must_use]
     pub fn setup_metrics(mut self) -> Self {
-        if self.config.http.with_metrics && self.is_middleware_enabled(HttpMiddleware::Metrics) {
-            tracing::trace!(
-                route = %self.config.http.metrics_route,
-                "Metrics middleware enabled"
-            );
-            let metrics_path = metrics_path(&self.config.http);
-            // Reuses the process-wide recorder if one is already installed (e.g. by
-            // `Config::install_metrics`), otherwise installs it now.
-            let (prometheus_layer, metrics_handle) = metrics_pair(&self.config.http);
-
-            let metrics_service = axum::routing::get(|| async move { metrics_handle.render() });
-
-            #[cfg(feature = "basic-auth")]
-            let mut router =
-                if let Some(basic_auth_cfg) = self.config.http.metrics_basic_auth.clone() {
-                    self.secure_with_basic_auth(&basic_auth_cfg, |r| {
-                        r.route(metrics_path, metrics_service)
-                    })
-                } else {
-                    self.inner = self.inner.route(metrics_path, metrics_service);
-                    self
-                };
-            #[cfg(not(feature = "basic-auth"))]
-            let mut router = {
-                self.inner = self.inner.route(metrics_path, metrics_service);
-                self
-            };
-
-            router.inner = router.inner.layer(prometheus_layer);
-            return router;
+        if !(self.config.http.with_metrics && self.is_middleware_enabled(HttpMiddleware::Metrics)) {
+            return self;
         }
+        tracing::trace!(
+            route = %self.config.http.metrics_route,
+            bind_addr = ?self.config.http.metrics_bind_addr,
+            "Metrics middleware enabled"
+        );
+        let metrics_path = metrics_path(&self.config.http);
+        // An injected handle (`with_metrics_handle`) is used as is; otherwise the
+        // process-wide recorder is reused if already installed (e.g. by
+        // `Config::install_metrics`) or installed now.
+        let injected = self.metrics.handle.take();
+        let (prometheus_layer, metrics_handle) = metrics_pair(&self.config.http, injected);
+        let render = move || {
+            let handle = metrics_handle.clone();
+            async move { handle.render() }
+        };
+
+        // The scrape endpoint: plain, or behind its own Basic Auth credential.
+        fn secure<S: Clone + Send + Sync + 'static>(
+            router: axum::Router<S>,
+            _config: &crate::HttpConfig,
+        ) -> axum::Router<S> {
+            #[cfg(feature = "basic-auth")]
+            if let Some(basic_auth) = &_config.metrics_basic_auth {
+                return super::auth::with_basic_auth(router, basic_auth);
+            }
+            router
+        }
+
+        if self.config.http.metrics_bind_addr.is_some() {
+            // Served by its own listener (see `start` / `take_metrics_router`); the
+            // main port answers 404 for the route.
+            let router = axum::Router::new().route(metrics_path, axum::routing::get(render));
+            self.metrics.router = Some(secure(router, &self.config.http));
+        } else {
+            let router = axum::Router::new().route(metrics_path, axum::routing::get(render));
+            self.inner = self.inner.merge(secure(router, &self.config.http));
+        }
+
+        self.inner = self.inner.layer(prometheus_layer);
         self
+    }
+
+    /// Uses `handle` for the `/metrics` endpoint and the metrics layer instead of
+    /// the process-wide recorder, so nothing is installed globally. Pair it with
+    /// [`LocalMetrics`](crate::testing::LocalMetrics) in tests.
+    #[cfg(feature = "metrics")]
+    #[must_use]
+    pub fn with_metrics_handle(
+        mut self,
+        handle: axum_prometheus::metrics_exporter_prometheus::PrometheusHandle,
+    ) -> Self {
+        self.metrics.handle = Some(handle);
+        self
+    }
+
+    /// Takes the router serving `metrics_route` when `[http] metrics_bind_addr`
+    /// is set, for applications that serve the main router themselves (via
+    /// [`into_inner`](Self::into_inner)) and must bind the metrics listener too.
+    /// [`start`](Self::start) serves it automatically. `None` when metrics are
+    /// served on the main port, disabled, or already taken.
+    #[cfg(feature = "metrics")]
+    pub fn take_metrics_router(&mut self) -> Option<axum::Router> {
+        self.metrics.router.take()
     }
 
     /// No-op when `metrics` feature is disabled.
@@ -421,24 +526,64 @@ where
             return self;
         }
 
-        tracing::trace!("Logging middleware enabled");
+        let log_query = self.config.logging.log_query;
+        if log_query == LogQuery::Full && self.config.is_production {
+            tracing::warn!(
+                "logging.log_query = \"full\" in production: request query strings (OIDC \
+                 authorization codes, Datastar signals, ...) will be written to the logs"
+            );
+        }
+
+        tracing::trace!(?log_query, "Logging middleware enabled");
         self.inner = self
             .inner
+            // Inner to the trace layer, so it captures the `http_request` span.
+            .layer(axum::middleware::from_fn(capture_request_span))
             .layer(
-                TowerHTTPLayer::new_for_http().make_span_with(|request: &Request<Body>| {
+                TowerHTTPLayer::new_for_http().make_span_with(move |request: &Request<Body>| {
                     let request_id = request
                         .headers()
                         .get("x-request-id")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("unknown");
 
-                    let span = tracing::info_span!(
-                        "http_request",
-                        method = %request.method(),
-                        uri = %request.uri(),
-                        request_id = %request_id,
-                        user = tracing::field::Empty,
-                    );
+                    // The query string stays out of the span by default: every
+                    // event emitted inside the span (including WARN lines from
+                    // handlers) inherits these fields, and the query carries
+                    // secrets such as the OIDC callback's authorization `code`.
+                    let span = match log_query {
+                        LogQuery::Full => tracing::info_span!(
+                            "http_request",
+                            method = %request.method(),
+                            uri = %request.uri(),
+                            request_id = %request_id,
+                            client_ip = tracing::field::Empty,
+                            user = tracing::field::Empty,
+                        ),
+                        LogQuery::Keys => tracing::info_span!(
+                            "http_request",
+                            method = %request.method(),
+                            uri = %request.uri().path(),
+                            query_keys = %request.uri().query().map(LogQuery::query_keys).unwrap_or_default(),
+                            request_id = %request_id,
+                            client_ip = tracing::field::Empty,
+                            user = tracing::field::Empty,
+                        ),
+                        LogQuery::None => tracing::info_span!(
+                            "http_request",
+                            method = %request.method(),
+                            uri = %request.uri().path(),
+                            request_id = %request_id,
+                            client_ip = tracing::field::Empty,
+                            user = tracing::field::Empty,
+                        ),
+                    };
+
+                    if let Some(super::client_ip::ClientIp(ip)) =
+                        request.extensions().get::<super::client_ip::ClientIp>()
+                    {
+                        span.record("client_ip", tracing::field::display(ip));
+                    }
 
                     // Extract OpenTelemetry context from incoming headers if feature is enabled
                     #[cfg(feature = "opentelemetry")]

@@ -168,6 +168,10 @@ where
                     axum::routing::get(super::oidc_flow::callback_handler),
                 )
                 .route(&logout_route, logout_method_router)
+                .layer(axum::Extension(crate::session::SessionTtls {
+                    authenticated: self.config.http.session_ttl,
+                    anonymous: self.config.http.session_anonymous_ttl,
+                }))
                 .layer(axum::Extension(auth_routes))
                 .layer(axum::Extension(oidc_client));
         }
@@ -282,11 +286,7 @@ where
     where
         F: FnOnce(axum::Router<State>) -> axum::Router<State>,
     {
-        let sub = routes(axum::Router::new());
-        let auth_config = Arc::new(config.clone());
-        let secured = sub.route_layer(axum::middleware::from_fn(move |request, next| {
-            basic_auth::basic_auth_middleware(Arc::clone(&auth_config), false, request, next)
-        }));
+        let secured = with_basic_auth(routes(axum::Router::new()), config);
         self.inner = self.inner.merge(secured);
         self
     }
@@ -392,8 +392,11 @@ where
                 oidc.logout_route.clone(),
                 self.config.http.liveness_route.clone(),
                 self.config.http.readiness_route.clone(),
-                self.config.http.metrics_route.clone(),
             ];
+            // The metrics route is only on this router when it has no listener of its own.
+            if self.config.http.metrics_bind_addr.is_none() {
+                skip_paths.push(self.config.http.metrics_route.clone());
+            }
 
             // Also skip static file paths
             for dir in &self.config.http.directories {
@@ -405,6 +408,7 @@ where
             let config = std::sync::Arc::new(super::browser_redirect::BrowserRedirectConfig {
                 login_route: oidc.login_route.clone(),
                 skip_paths,
+                skip_extensions: oidc.effective_redirect_skip_extensions(),
             });
 
             self.inner = self
@@ -428,12 +432,39 @@ where
     ///
     /// For unauthenticated requests (e.g., health endpoints), the `user`
     /// field remains empty and won't appear in log output.
+    ///
+    /// This is a `route_layer`: when composing the stack by hand, call it
+    /// **before** the authentication `setup_*` methods (so it is inner to them),
+    /// and it covers only routes added before it.
     #[must_use]
     pub fn setup_user_span(mut self) -> Self {
+        // `route_layer` panics on a router without routes; nothing to record then.
+        if !self.inner.has_routes() {
+            return self;
+        }
         tracing::trace!("UserSpan middleware enabled");
+        // A `route_layer` added before the authentication `route_layer`s is
+        // inner to all of them, so it runs after every method has resolved the
+        // identity. (Before 0.9 this was a plain `layer` added after them, which
+        // ran first and never saw a Basic Auth, bearer, or proxy identity.)
         self.inner = self
             .inner
-            .layer(axum::middleware::from_fn(user_span::record_user_to_span));
+            .route_layer(axum::middleware::from_fn(user_span::record_user_to_span));
         self
     }
+}
+
+/// Wraps every route of `router` in its own Basic Auth `route_layer`.
+#[cfg(feature = "basic-auth")]
+pub(crate) fn with_basic_auth<S>(
+    router: axum::Router<S>,
+    config: &crate::HttpBasicAuthConfig,
+) -> axum::Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let auth_config = Arc::new(config.clone());
+    router.route_layer(axum::middleware::from_fn(move |request, next| {
+        basic_auth::basic_auth_middleware(Arc::clone(&auth_config), false, request, next)
+    }))
 }

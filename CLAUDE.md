@@ -115,32 +115,40 @@ generated from `MIDDLEWARE_ORDER` in `src/fluent/tests/middleware/ordering.rs`; 
 | # | Setup step | Responsibility | Feature |
 | --: | --- | --- | --- |
 | 1 | `setup_protected_files` | Protected static files (added before auth so the auth `route_layer` covers them) | — |
-| 2 | `setup_browser_login_redirect` | Redirect unauthenticated browsers to the login route | `keycloak` |
-| 3 | `setup_oidc` | OIDC authentication (bearer JWT and/or auth-code identity) | `keycloak` |
-| 4 | `setup_basic_auth` | HTTP Basic Auth and API-key authentication | `basic-auth` |
-| 5 | `setup_proxy_oidc` | Reverse-proxy header authentication (fail-closed in production) | — |
-| 6 | `setup_public_files` | Public static files (added after auth so they need no credentials) | — |
-| 7 | `setup_oidc_routes` | OIDC login / callback / logout routes | `keycloak` |
-| 8 | `setup_user_span` | Record the authenticated username on the tracing span | — |
-| 9 | `setup_session_handling` | Session cookie store (wraps the auth layers) | `session` |
-| 10 | `setup_deduplication` | Request deduplication by request id | `deduplication` |
-| 11 | `setup_concurrency_limit` | Max concurrent in-flight requests | `concurrency-limit` |
-| 12 | `setup_max_payload_size` | Request body size limit | `payload-limit` |
-| 13 | `setup_compression` | Response compression / request decompression | `compression` |
-| 14 | `setup_path_normalization` | Trailing-slash path normalization | `path-normalization` |
-| 15 | `setup_sensitive_headers` | Mark sensitive headers for redaction in logs | `sensitive-headers` |
-| 16 | `setup_api_versioning` | Extract the API version from path / header / query | `api-versioning` |
-| 17 | `setup_cors` | CORS preflight handling and response headers | `cors` |
-| 18 | `setup_helmet` | Security headers (Helmet) | `security-headers` |
-| 19 | `setup_logging` | Request / response logging | — |
-| 20 | `setup_metrics` | Prometheus metrics layer and the `/metrics` endpoint | `metrics` |
-| 21 | `setup_readiness` | Readiness probe endpoint (benefits from timeout / rate limiting) | — |
-| 22 | `setup_timeout` | Request timeout boundary | — |
-| 23 | `setup_rate_limiting` | Per-IP rate limiting (rejects excess load early) | `rate-limiting` |
-| 24 | `setup_request_id` | Generate / propagate the `x-request-id` header (early, for tracing) | — |
-| 25 | `setup_liveness` | Liveness probe endpoint (always reachable, very early) | — |
-| 26 | `setup_catch_panic` | Panic recovery — catches panics from every inner layer (outermost) | — |
-| 27 | `setup_fallback_files` | Fallback static files (must be installed last) | — |
+| 2 | `MiddlewareSlot::AfterAuth` | Hook (`route_layer`): identity resolved, login redirect done — authorization checks | — |
+| 3 | `setup_user_span` | Record the authenticated username on the tracing span (innermost `route_layer`) | — |
+| 4 | `setup_browser_login_redirect` | Redirect unauthenticated browsers to the login route | `keycloak` |
+| 5 | `setup_oidc` | OIDC authentication (bearer JWT and/or auth-code identity) | `keycloak` |
+| 6 | `setup_basic_auth` | HTTP Basic Auth and API-key authentication | `basic-auth` |
+| 7 | `setup_proxy_oidc` | Reverse-proxy header authentication (fail-closed in production) | — |
+| 8 | `setup_public_files` | Public static files (added after auth so they need no credentials) | — |
+| 9 | `setup_oidc_routes` | OIDC login / callback / logout routes | `keycloak` |
+| 10 | `MiddlewareSlot::AfterSession` | Hook: session available, identity not yet resolved | — |
+| 11 | `setup_session_handling` | Session cookie store (wraps the auth layers) | `session` |
+| 12 | `MiddlewareSlot::BeforeSession` | Hook: request shaping done, no session yet | — |
+| 13 | `setup_deduplication` | Request deduplication by request id | `deduplication` |
+| 14 | `setup_concurrency_limit` | Max concurrent in-flight requests | `concurrency-limit` |
+| 15 | `setup_max_payload_size` | Request body size limit | `payload-limit` |
+| 16 | `setup_compression` | Response compression / request decompression | `compression` |
+| 17 | `setup_path_normalization` | Trailing-slash path normalization | `path-normalization` |
+| 18 | `setup_sensitive_headers` | Mark sensitive headers for redaction in logs | `sensitive-headers` |
+| 19 | `setup_api_versioning` | Extract the API version from path / header / query | `api-versioning` |
+| 20 | `setup_cors` | CORS preflight handling and response headers | `cors` |
+| 21 | `setup_helmet` | Security headers (Helmet) | `security-headers` |
+| 22 | `setup_stream_cutoff` | End streaming responses (`text/event-stream`, `LongLivedStream`) when shutdown begins | — |
+| 23 | `MiddlewareSlot::InsideRequestSpan` | Hook: inside the `http_request` span | — |
+| 24 | `setup_logging` | Request / response logging | — |
+| 25 | `setup_metrics` | Prometheus metrics layer and the `/metrics` endpoint | `metrics` |
+| 26 | `setup_readiness` | Readiness probe endpoint (benefits from timeout / rate limiting) | — |
+| 27 | `setup_timeout` | Request timeout boundary | — |
+| 28 | `setup_rate_limiting` | Per-IP rate limiting (rejects excess load early) | `rate-limiting` |
+| 29 | `MiddlewareSlot::Edge` | Hook: request id, client IP and host check done; before rate limiting / timeout / logging | — |
+| 30 | `setup_allowed_hosts` | Reject hosts not in `allowed_hosts` (probes and main-port metrics exempt) | — |
+| 31 | `setup_client_ip` | Resolve the client IP behind trusted proxies (`ClientIp`) | — |
+| 32 | `setup_request_id` | Generate / propagate the `x-request-id` header (early, for tracing) | — |
+| 33 | `setup_liveness` | Liveness probe endpoint (always reachable, very early) | — |
+| 34 | `setup_catch_panic` | Panic recovery — catches panics from every inner layer (outermost) | — |
+| 35 | `setup_fallback_files` | Fallback static files (must be installed last) | — |
 <!-- END GENERATED: middleware-order -->
 
 ### Test Organization

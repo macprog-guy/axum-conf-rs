@@ -30,8 +30,12 @@ mod sessions;
 // Always-available middleware tests (no feature dependencies)
 mod catch_panic;
 mod config;
+mod edge;
+#[cfg(feature = "basic-auth")]
+mod hooks;
 mod interactions;
 mod liveness_readiness;
+mod log_query;
 mod ordering;
 mod readiness;
 mod request_id;

@@ -288,6 +288,14 @@ pub mod fluent;
 pub mod resilience;
 mod utils;
 
+#[cfg(feature = "session")]
+#[cfg_attr(docsrs, doc(cfg(feature = "session")))]
+pub mod session;
+
+#[cfg(feature = "metrics")]
+#[cfg_attr(docsrs, doc(cfg(feature = "metrics")))]
+pub mod testing;
+
 #[cfg(feature = "circuit-breaker")]
 #[cfg_attr(docsrs, doc(cfg(feature = "circuit-breaker")))]
 pub mod circuit_breaker;
@@ -302,12 +310,14 @@ pub use axum_prometheus::{PrometheusMetricLayer, metrics_exporter_prometheus::Pr
 pub use config::DatabaseConfig;
 #[cfg(feature = "opentelemetry")]
 pub use config::OpenTelemetryConfig;
+pub use config::placeholders;
 pub use config::{
-    AllRoles, AnyRole, ApplicationRole, ApplicationRoles, AuthMethod, AuthenticatedIdentity, Byte,
-    Config, CorsHeader, CorsMethod, HttpConfig, HttpCorsConfig, HttpDeduplicationConfig,
-    HttpMiddleware, HttpMiddlewareConfig, HttpProxyOidcConfig, HttpXFrameConfig, LogFormat,
+    AllRoles, AnyRole, AppSection, ApplicationRole, ApplicationRoles, AuthMethod,
+    AuthenticatedIdentity, Byte, CheckReport, ClientIpSource, Config, CorsHeader, CorsMethod,
+    HttpClientIpConfig, HttpConfig, HttpCorsConfig, HttpDeduplicationConfig, HttpMiddleware,
+    HttpMiddlewareConfig, HttpProxyOidcConfig, HttpXFrameConfig, LoadOptions, LogFormat, LogQuery,
     LoggingConfig, MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig,
-    StaticDirRoute, TracingBase, WithRole, XFrameOptions,
+    StaticDirRoute, StructureCheck, TracingBase, UnknownKey, UnknownKeys, WithRole, XFrameOptions,
 };
 #[cfg(feature = "keycloak")]
 pub use config::{AuthRoutes, HttpOidcConfig};
@@ -318,7 +328,10 @@ pub use config::{CircuitBreakerConfig, CircuitBreakerTargetConfig};
 #[cfg(feature = "session")]
 pub use config::{SameSiteConfig, SessionStoreConfig};
 pub use error::{Error, ErrorKind, ErrorResponse};
-pub use fluent::{FluentRouter, Readiness, ShutdownNotifier, ShutdownPhase};
+pub use fluent::{
+    ClientIp, FluentRouter, LongLivedStream, MiddlewareSlot, Readiness, ShutdownNotifier,
+    ShutdownPhase,
+};
 #[cfg(feature = "session")]
 pub use tower_sessions::Session;
 pub use utils::{ApiVersion, Sensitive};

@@ -45,7 +45,9 @@ use crate::{
 const SESSION_PKCE_VERIFIER: &str = "oidc_pkce_verifier";
 const SESSION_CSRF_STATE: &str = "oidc_csrf_state";
 const SESSION_NONCE: &str = "oidc_nonce";
-const SESSION_ACCESS_TOKEN: &str = "oidc_access_token";
+/// Its presence marks the session as authenticated; public as
+/// [`crate::session::AUTHENTICATED_SESSION_KEY`].
+const SESSION_ACCESS_TOKEN: &str = crate::session::AUTHENTICATED_SESSION_KEY;
 const SESSION_REFRESH_TOKEN: &str = "oidc_refresh_token";
 const SESSION_ID_TOKEN: &str = "oidc_id_token";
 const SESSION_TOKEN_EXPIRY: &str = "oidc_token_expiry";
@@ -312,10 +314,24 @@ fn with_realm_hint(err: Error, issuer: &str, realm: &str) -> Error {
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// Query parameters of the login route.
+#[derive(Deserialize)]
+pub(crate) struct LoginParams {
+    /// Where to return after login (set by the browser redirect). Only a
+    /// same-origin relative path is honoured.
+    return_to: Option<String>,
+}
+
 /// GET /auth/login — redirects to the OIDC provider's authorization endpoint.
+///
+/// This is the only place the login flow creates a session (to hold the PKCE
+/// verifier, CSRF state, nonce and return URL). It is anonymous, so it gets the
+/// short `session_anonymous_ttl`.
 pub(crate) async fn login_handler(
     session: Session,
+    Query(params): Query<LoginParams>,
     Extension(oidc): Extension<Arc<OidcClient>>,
+    Extension(ttls): Extension<crate::session::SessionTtls>,
 ) -> impl IntoResponse {
     let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
 
@@ -340,6 +356,25 @@ pub(crate) async fn login_handler(
         .await;
     let _ = session.insert(SESSION_NONCE, nonce.secret().clone()).await;
 
+    // Return URL from the browser redirect: validated before it is stored, and
+    // again before it is used in the callback.
+    match params
+        .return_to
+        .filter(|url| crate::utils::is_safe_local_path(url))
+    {
+        Some(return_to) => {
+            let _ = session.insert(SESSION_RETURN_URL, return_to).await;
+        }
+        None => {
+            let _ = session.remove::<String>(SESSION_RETURN_URL).await;
+        }
+    }
+
+    // A session that is not yet authenticated gets the short anonymous expiry.
+    if !crate::session::is_session_authenticated(&session).await {
+        ttls.mark_anonymous(&session);
+    }
+
     Redirect::temporary(auth_url.as_str())
 }
 
@@ -354,6 +389,7 @@ pub(crate) async fn callback_handler(
     session: Session,
     Query(params): Query<CallbackParams>,
     Extension(oidc): Extension<Arc<OidcClient>>,
+    Extension(ttls): Extension<crate::session::SessionTtls>,
 ) -> std::result::Result<impl IntoResponse, Error> {
     // Verify CSRF state
     let stored_state: String = session
@@ -437,6 +473,9 @@ pub(crate) async fn callback_handler(
         .cycle_id()
         .await
         .map_err(|e| Error::authentication(format!("Session rotation failed: {e}")))?;
+
+    // The session is about to become authenticated: give it the full lifetime.
+    ttls.mark_authenticated(&session);
 
     // Store tokens in session
     let _ = session

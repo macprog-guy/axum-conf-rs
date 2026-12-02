@@ -34,6 +34,16 @@ max_requests_per_sec = 100            # Rate limit per IP (default: 100, 0 = dis
 # Timeouts
 request_timeout = "30s"               # Request timeout (optional, humantime format)
 shutdown_timeout = "30s"              # Graceful shutdown timeout (default: 30s)
+shutdown_stream_cutoff = "0s"         # End SSE/streaming responses this long after shutdown begins
+                                      # (default: "0s"; "off" = never)
+allowed_hosts = []                    # Accepted Host names; "*.example.com" = subdomains (default: [] = off)
+allowed_hosts_exempt_paths = []       # Extra paths exempt from allowed_hosts (probes always are)
+
+# Client IP behind reverse proxies
+# [http.client_ip]
+# source = "x-forwarded-for"          # "peer" (default) | "x-forwarded-for" | "forwarded" | "x-real-ip"
+# trusted_proxies = ["10.0.0.0/8"]    # Proxies whose forwarding headers are trusted
+# max_hops = 1                        # Trusted proxies to walk through (default: 1)
 
 # Features
 support_compression = false           # Enable gzip/brotli/zstd (default: false)
@@ -45,6 +55,8 @@ liveness_route = "/live"              # Liveness probe path (default: "/live")
 readiness_route = "/ready"            # Readiness probe path (default: "/ready")
 readiness_check_database = true       # /ready runs SELECT 1 + DB circuit-breaker check (default: true)
 metrics_route = "/metrics"            # Prometheus metrics path (default: "/metrics")
+# metrics_bind_addr = "0.0.0.0:9090"  # Serve metrics_route on its own listener (default: main port)
+# metrics_default_buckets = [0.005, 0.01, 0.1, 1.0]  # Facade histogram buckets (default: seconds set; [] = summaries)
 
 # API versioning
 default_api_version = 1               # Default API version (default: 1)
@@ -57,6 +69,10 @@ x_frame_options = "DENY"              # X-Frame-Options (default: "DENY")
 # Session cookies (requires 'session' feature)
 session_secure_cookie = true          # Secure cookie attribute (default: true)
 session_same_site = "strict"          # "strict" | "lax" | "none" (default: "strict")
+session_ttl = "1h"                    # Inactivity expiry of a session (default: "1h")
+session_anonymous_ttl = "10m"         # Inactivity expiry of the anonymous OIDC login-flow session (default: "10m")
+# session_max_anonymous = 10000       # In-memory store: cap on anonymous records, oldest evicted first
+                                      # (default: 10000 with the OIDC auth code flow, else unlimited; 0 = unlimited)
 
 # Signing key for HMAC-tagging records in an EXTERNAL session store
 # (postgres/redis). Required for those stores; ignored for the in-memory store.
@@ -253,6 +269,8 @@ max_idle_time = "5m"                  # Connection idle timeout (optional)
 [logging]
 format = "json"                       # Log format (default: "default")
                                       # Options: "json", "compact", "pretty", "default"
+log_query = "none"                    # Query string on the request span (default: "none")
+                                      # Options: "none" (path only), "keys" (names, no values), "full"
 
 # OpenTelemetry Configuration (requires 'opentelemetry' feature)
 [logging.opentelemetry]

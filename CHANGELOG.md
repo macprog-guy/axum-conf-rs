@@ -5,6 +5,115 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-02
+
+### Breaking / behavioural changes
+- **Unset `{{ VAR }}` placeholders are now an error.** Loading reports every missing variable
+  (name, line and column) at once instead of silently substituting `""`. Opt out per
+  placeholder with a default (`{{ VAR | "x" }}`) or `?` (`{{ VAR? }}`, unset becomes `""`).
+  `AXUM_CONF_LEGACY_PLACEHOLDERS=1` temporarily restores the old behaviour with a deprecation
+  warning; it will be removed in 0.10.
+- Placeholders in a bare (unquoted) position must now resolve to a single TOML scalar.
+- **The OIDC login redirect no longer creates a session.** It redirects to
+  `/auth/login?return_to=<url>` instead of storing the URL in the session; the login route
+  validates and stores it. The redirect now fires only for `GET`/`HEAD` page navigations (Fetch
+  Metadata when present, else `Accept: text/html`), never for Datastar or `X-Requested-With`
+  requests or asset paths (`[http.oidc] redirect_skip_extensions`).
+- The in-memory session store is now bounded (see Added).
+- **Streaming responses end when shutdown begins.** With the new default
+  `[http] shutdown_stream_cutoff = "0s"`, `text/event-stream` responses (SSE, Datastar) and
+  responses marked `LongLivedStream` end as soon as shutdown begins instead of holding graceful
+  shutdown until `shutdown_timeout`. Set `"off"` for the old behaviour.
+- `HttpMiddleware` has three new variants (`ClientIp`, `AllowedHosts`, `StreamCutoff`); an
+  exhaustive `match` on it needs updating.
+- **Facade histograms render as histograms by default.** Every `metrics::histogram!` without a
+  `metrics_buckets` entry now gets default buckets (seconds) and renders `_bucket{le=…}` lines
+  instead of a summary; the built-in response-body-size histogram gets byte-scale buckets.
+  `/metrics` output is therefore no longer byte-for-byte identical to earlier releases. Set
+  `[http] metrics_default_buckets = []` to keep summaries.
+
+### Fixed
+- **The `user` field of the `http_request` span was never recorded** for Basic Auth, bearer
+  OIDC, or proxy authentication: the recorder was a plain layer that ran before those
+  `route_layer`s, and it recorded on the current span, which inside the session layer is a
+  child span without a `user` field. It is now the innermost `route_layer` (position 3) and
+  records on the request span directly. If you compose the stack by hand, call
+  `setup_user_span()` before the auth `setup_*` methods.
+- **`[http.middleware]` was silently ignored.** The field was `#[serde(flatten)]`ed, so the
+  documented `[http.middleware] exclude = [...]` / `include = [...]` table had no effect; only an
+  undocumented `Exclude = [...]` directly under `[http]` worked. The documented form now works.
+  The old form is still accepted when loading through `Config`, with a deprecation warning.
+
+### Security
+- **Dependency advisories.** `url` now requires `>= 2.5.9` (RUSTSEC-2026-0592, stack overflow
+  in `Url::origin()`). The lockfile moves `cookie` to 0.18.3 (RUSTSEC-2026-0594) and
+  `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620). `cargo deny` now checks all features, and the
+  `rsa` advisory (RUSTSEC-2023-0071) stays ignored until `openidconnect` moves to `rsa` 0.10; the
+  crate only uses `rsa` to verify signatures with public keys, which the advisory does not affect.
+- **Placeholder values can no longer inject TOML.** A newline in the value of a placeholder
+  inside a comment ended the comment and injected keys; a `"` or newline inside a string broke
+  out of it. Both are fixed by the new lexer.
+- **Placeholders were expanded twice.** `Config::from_toml` substituted, then `FromStr`
+  substituted again, so an environment value containing `{{ OTHER }}` expanded `OTHER` too.
+  Substitution is now a single pass.
+- **The query string is no longer recorded on the `http_request` span.** The span's `uri`
+  field now holds the request **path** only. Every event emitted inside the span inherited the
+  full URI, so WARN lines from handlers leaked the OIDC callback's authorization `code` and
+  Datastar's `?datastar=` signals into the logs and OpenTelemetry exports. New
+  `[logging] log_query = "none" | "keys" | "full"` (default `"none"`): `"keys"` adds a
+  `query_keys` field with the parameter names only; `"full"` restores the previous behaviour
+  and logs a startup warning in production.
+
+### Added
+- **TOML-aware placeholder engine** (`axum_conf::placeholders`). Comments are skipped, values
+  are escaped for the string they land in, literal strings reject values they cannot hold, and
+  keys/table headers may not contain placeholders. Typed placeholders: `{{ PORT:int }}`,
+  `:float`, `:bool`, `:str` (a bare `:str` is inserted quoted). Public API:
+  `placeholders(text)` (scan), `substitute(text, resolver)`, `dry_run(text, resolver)`
+  (statuses, never values), and `Config::check_toml(text, resolver)` which also checks the
+  document's structure, using type-correct stand-ins when values are unavailable (for CI).
+- **Strict config loading.** `Config::from_toml_with` / `from_toml_file_with` take
+  `LoadOptions`: `strict` rejects unknown keys anywhere in the document (each section is
+  deserialized on its own and ignored keys are collected), reported together with "did you
+  mean" suggestions and a hint when a section's feature is compiled out. `AppSection::Table("app")`
+  moves the application config into its own table, where `#[serde(deny_unknown_fields)]`
+  works. Off by default. `Config::check_toml_with` adds the same check to dry runs.
+- **Session lifetimes.** `[http] session_ttl` (default `1h`, previously hard-coded) and
+  `session_anonymous_ttl` (default `10m`), applied to the OIDC login route's flow-state session
+  until the login completes.
+- **Bounded in-memory session store.** It sweeps expired records every minute and caps
+  anonymous records (`[http] session_max_anonymous`; default 10 000 with the OIDC auth code
+  flow, unlimited otherwise), evicting the anonymous record closest to expiry. Authenticated
+  sessions are never evicted.
+- **Client IP behind proxies.** `[http.client_ip]` (`source` = `peer` (default) /
+  `x-forwarded-for` / `forwarded` / `x-real-ip`, `trusted_proxies`, `max_hops`) resolves the
+  client address by walking forwarding headers right to left through trusted proxies. Exposed as
+  the `ClientIp` extractor, recorded as `client_ip` on the request span, and used as the rate
+  limiter's key, so clients behind one ingress no longer share a bucket.
+- **`allowed_hosts`.** `[http] allowed_hosts` rejects requests for other hosts with `400`
+  (exact names, IP literals, `*.example.com`). Liveness, readiness and main-port metrics are
+  always exempt; `allowed_hosts_exempt_paths` adds more. `X-Forwarded-Host` is honoured only from
+  trusted proxies.
+- **Event-stream shutdown cutoff.** `[http] shutdown_stream_cutoff` and the `LongLivedStream`
+  response marker (see Breaking / behavioural changes).
+- **Metrics.** `[http] metrics_default_buckets` (see above). `[http] metrics_bind_addr` serves
+  `/metrics` on its own listener, started and shut down by `start()` (the main port answers
+  `404`); `FluentRouter::take_metrics_router()` hands it out for self-served routers.
+  `axum_conf::testing::LocalMetrics` installs a thread-local recorder and
+  `FluentRouter::with_metrics_handle` serves `/metrics` from it, so tests can enable metrics
+  without the global recorder.
+- **Middleware position hooks.** `FluentRouter::with_middleware_at(slot, layer)` and
+  `with_middleware_fn_at(slot, fn)` insert application layers at a named `MiddlewareSlot`
+  (`AfterAuth`, `AfterSession`, `BeforeSession`, `InsideRequestSpan`, `Edge`) when
+  `setup_middleware()` builds the stack, instead of outside everything with `.layer()`. Each
+  slot's guarantees are documented and tested. `apply_middleware_hooks(slot)` supports
+  hand-composed stacks. The slots appear in the generated middleware-order table.
+- **`axum_conf::session` module** (`session` feature) exposing the authenticated-session marker:
+  `AUTHENTICATED_SESSION_KEY` (`"oidc_access_token"`, now a stable contract),
+  `is_authenticated(&Record)` for `SessionStore` implementations, and
+  `is_session_authenticated(&Session)` for handlers and middleware.
+- `LogQuery` is re-exported from the crate root.
+
 ## [0.8.4] - 2026-11-06
 
 ### Added
@@ -450,22 +559,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kubernetes deployment guides with manifests
 - Troubleshooting guide
 
-[Unreleased]: https://github.com/emethot/axum-conf/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/emethot/axum-conf/compare/v0.4.1...v0.5.0
-[0.4.1]: https://github.com/emethot/axum-conf/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/emethot/axum-conf/compare/v0.3.25...v0.4.0
-[0.3.25]: https://github.com/emethot/axum-conf/compare/v0.3.24...v0.3.25
-[0.3.24]: https://github.com/emethot/axum-conf/compare/v0.3.23...v0.3.24
-[0.3.23]: https://github.com/emethot/axum-conf/compare/v0.3.22...v0.3.23
-[0.3.22]: https://github.com/emethot/axum-conf/compare/v0.3.21...v0.3.22
-[0.3.21]: https://github.com/emethot/axum-conf/compare/v0.3.15...v0.3.21
-[0.3.15]: https://github.com/emethot/axum-conf/compare/v0.3.14...v0.3.15
-[0.3.14]: https://github.com/emethot/axum-conf/compare/v0.3.12...v0.3.14
-[0.3.12]: https://github.com/emethot/axum-conf/compare/v0.3.9...v0.3.12
-[0.3.9]: https://github.com/emethot/axum-conf/compare/v0.3.8...v0.3.9
-[0.3.8]: https://github.com/emethot/axum-conf/compare/v0.3.7...v0.3.8
-[0.3.7]: https://github.com/emethot/axum-conf/compare/v0.3.6...v0.3.7
-[0.3.6]: https://github.com/emethot/axum-conf/compare/v0.3.5...v0.3.6
-[0.3.5]: https://github.com/emethot/axum-conf/compare/v0.3.3...v0.3.5
-[0.3.3]: https://github.com/emethot/axum-conf/compare/v0.3.0...v0.3.3
-[0.3.0]: https://github.com/emethot/axum-conf/releases/tag/v0.3.0
+[0.9.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.8.4...v0.9.0
+[0.8.4]: https://github.com/macprog-guy/axum-conf-rs/compare/281185c46d4a...v0.8.4
+[0.8.3]: https://github.com/macprog-guy/axum-conf-rs/compare/191ea0d0ba70...281185c46d4a
+[0.8.2]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.8.0...191ea0d0ba70
+[0.8.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.7.2...v0.8.0
+[0.7.2]: https://github.com/macprog-guy/axum-conf-rs/compare/07289fd8edbb...v0.7.2
+[0.7.1]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.7.0...07289fd8edbb
+[0.7.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.4.1...v0.5.0
+[0.4.1]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.25...v0.4.0
+[0.3.25]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.24...v0.3.25
+[0.3.24]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.23...v0.3.24
+[0.3.23]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.22...v0.3.23
+[0.3.22]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.21...v0.3.22
+[0.3.21]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.15...v0.3.21
+[0.3.15]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.14...v0.3.15
+[0.3.14]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.12...v0.3.14
+[0.3.12]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.9...v0.3.12
+[0.3.9]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.3.8...v0.3.9
+[0.3.8]: https://github.com/macprog-guy/axum-conf-rs/compare/591e161b159a...v0.3.8
+[0.3.7]: https://github.com/macprog-guy/axum-conf-rs/compare/b2c2677b886b...591e161b159a
+[0.3.6]: https://github.com/macprog-guy/axum-conf-rs/compare/2ae4bbe5cf25...b2c2677b886b
+[0.3.5]: https://github.com/macprog-guy/axum-conf-rs/compare/ed278c7b0e66...2ae4bbe5cf25
+[0.3.3]: https://github.com/macprog-guy/axum-conf-rs/compare/825f850ef5ee...ed278c7b0e66

@@ -27,10 +27,13 @@ use serde::Deserialize;
 /// include = ["logging", "cors", "liveness", "readiness"]
 /// ```
 #[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum HttpMiddlewareConfig {
     /// Only enable the middleware in this list. All others will be disabled.
+    #[serde(alias = "Include")]
     Include(Vec<HttpMiddleware>),
     /// Enable all middleware except those in this list.
+    #[serde(alias = "Exclude")]
     Exclude(Vec<HttpMiddleware>),
 }
 
@@ -209,6 +212,15 @@ pub enum HttpMiddleware {
     /// Requires the `session` feature.
     #[cfg(feature = "session")]
     Session,
+
+    /// Resolve the client IP behind trusted proxies (`[http.client_ip]`).
+    ClientIp,
+
+    /// Reject requests for hosts not in `[http] allowed_hosts`.
+    AllowedHosts,
+
+    /// End streaming responses when shutdown begins (`shutdown_stream_cutoff`).
+    StreamCutoff,
 
     /// OpenTelemetry tracing middleware.
     /// Adds distributed tracing spans to requests.

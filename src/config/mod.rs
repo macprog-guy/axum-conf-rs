@@ -66,6 +66,7 @@ mod load;
 mod logging;
 pub mod placeholders;
 
+pub(crate) use http::canonical_ip;
 pub use load::{AppSection, LoadOptions, UnknownKey, UnknownKeys};
 
 #[cfg(feature = "postgres")]
@@ -75,9 +76,10 @@ pub use database::DatabaseConfig;
 
 pub use http::{
     AllRoles, AnyRole, ApplicationRole, ApplicationRoles, AuthMethod, AuthenticatedIdentity,
-    CorsHeader, CorsMethod, HttpConfig, HttpCorsConfig, HttpDeduplicationConfig, HttpMiddleware,
-    HttpMiddlewareConfig, HttpProxyOidcConfig, HttpXFrameConfig, MetricBucketsConfig, MetricMatch,
-    SharedIdentity, StaticDirConfig, StaticDirRoute, WithRole, XFrameOptions,
+    ClientIpSource, CorsHeader, CorsMethod, HttpClientIpConfig, HttpConfig, HttpCorsConfig,
+    HttpDeduplicationConfig, HttpMiddleware, HttpMiddlewareConfig, HttpProxyOidcConfig,
+    HttpXFrameConfig, MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig,
+    StaticDirRoute, WithRole, XFrameOptions,
 };
 #[cfg(feature = "keycloak")]
 pub use http::{AuthRoutes, HttpOidcConfig};

@@ -190,17 +190,20 @@ where
             .setup_api_versioning(default_api_version) // position 19
             .setup_cors() // position 20
             .setup_helmet() // position 21
-            .apply_middleware_hooks(MiddlewareSlot::InsideRequestSpan) // position 22
-            .setup_logging() // position 23
-            .setup_metrics() // position 24
-            .setup_readiness() // position 25 (benefits from timeout/rate limiting)
-            .setup_timeout() // position 26
-            .setup_rate_limiting() // position 27
-            .apply_middleware_hooks(MiddlewareSlot::Edge) // position 28
-            .setup_request_id() // position 29 (early so all requests get IDs)
-            .setup_liveness() // position 30 (always accessible, very early)
-            .setup_catch_panic() // position 31 (outermost - panic recovery)
-            .setup_fallback_files()?; // position 32 (must be last)
+            .setup_stream_cutoff() // position 22 (outside compression, inside logging)
+            .apply_middleware_hooks(MiddlewareSlot::InsideRequestSpan) // position 23
+            .setup_logging() // position 24
+            .setup_metrics() // position 25
+            .setup_readiness() // position 26 (benefits from timeout/rate limiting)
+            .setup_timeout() // position 27
+            .setup_rate_limiting() // position 28
+            .apply_middleware_hooks(MiddlewareSlot::Edge) // position 29
+            .setup_allowed_hosts() // position 30 (rejects before rate-limit tokens are spent)
+            .setup_client_ip() // position 31 (resolved before anything that keys on it)
+            .setup_request_id() // position 32 (early so all requests get IDs)
+            .setup_liveness() // position 33 (always accessible, very early)
+            .setup_catch_panic() // position 34 (outermost - panic recovery)
+            .setup_fallback_files()?; // position 35 (must be last)
 
         router.hooks.applied = true;
         Ok(router)

@@ -31,8 +31,10 @@ mod session_store;
 mod user_span;
 
 // New submodules containing split implementation
+mod allowed_hosts;
 mod auth;
 mod builder;
+mod client_ip;
 mod control;
 mod features;
 mod hooks;
@@ -41,10 +43,14 @@ mod readiness;
 mod request;
 mod router;
 mod shutdown;
+mod stream_cutoff;
 
 // Re-export FluentRouter - the main public type
+pub(crate) use allowed_hosts::HostPattern;
+pub use client_ip::ClientIp;
 pub use hooks::MiddlewareSlot;
 pub use router::FluentRouter;
+pub use stream_cutoff::LongLivedStream;
 
 // Re-export the application readiness hook types
 pub use readiness::Readiness;

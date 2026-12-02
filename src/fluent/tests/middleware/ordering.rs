@@ -156,66 +156,84 @@ const MIDDLEWARE_ORDER: &[Step] = &[
     },
     Step {
         pos: 22,
+        setup: "setup_stream_cutoff",
+        role: "End streaming responses (`text/event-stream`, `LongLivedStream`) when shutdown begins",
+        feature: None,
+    },
+    Step {
+        pos: 23,
         setup: "MiddlewareSlot::InsideRequestSpan",
         role: "Hook: inside the `http_request` span",
         feature: None,
     },
     Step {
-        pos: 23,
+        pos: 24,
         setup: "setup_logging",
         role: "Request / response logging",
         feature: None,
     },
     Step {
-        pos: 24,
+        pos: 25,
         setup: "setup_metrics",
         role: "Prometheus metrics layer and the `/metrics` endpoint",
         feature: Some("metrics"),
     },
     Step {
-        pos: 25,
+        pos: 26,
         setup: "setup_readiness",
         role: "Readiness probe endpoint (benefits from timeout / rate limiting)",
         feature: None,
     },
     Step {
-        pos: 26,
+        pos: 27,
         setup: "setup_timeout",
         role: "Request timeout boundary",
         feature: None,
     },
     Step {
-        pos: 27,
+        pos: 28,
         setup: "setup_rate_limiting",
         role: "Per-IP rate limiting (rejects excess load early)",
         feature: Some("rate-limiting"),
     },
     Step {
-        pos: 28,
+        pos: 29,
         setup: "MiddlewareSlot::Edge",
-        role: "Hook: request id set, before rate limiting / timeout / logging",
+        role: "Hook: request id, client IP and host check done; before rate limiting / timeout / logging",
         feature: None,
     },
     Step {
-        pos: 29,
+        pos: 30,
+        setup: "setup_allowed_hosts",
+        role: "Reject hosts not in `allowed_hosts` (probes and main-port metrics exempt)",
+        feature: None,
+    },
+    Step {
+        pos: 31,
+        setup: "setup_client_ip",
+        role: "Resolve the client IP behind trusted proxies (`ClientIp`)",
+        feature: None,
+    },
+    Step {
+        pos: 32,
         setup: "setup_request_id",
         role: "Generate / propagate the `x-request-id` header (early, for tracing)",
         feature: None,
     },
     Step {
-        pos: 30,
+        pos: 33,
         setup: "setup_liveness",
         role: "Liveness probe endpoint (always reachable, very early)",
         feature: None,
     },
     Step {
-        pos: 31,
+        pos: 34,
         setup: "setup_catch_panic",
         role: "Panic recovery — catches panics from every inner layer (outermost)",
         feature: None,
     },
     Step {
-        pos: 32,
+        pos: 35,
         setup: "setup_fallback_files",
         role: "Fallback static files (must be installed last)",
         feature: None,
@@ -304,8 +322,8 @@ mod tests {
 
     /// Catch-panic is outer to the request pipeline (not merely wrapping the leaf
     /// handler). A handler panic is converted to a `500` by the outermost layer;
-    /// and because the request-id layer (position 29) is *inner* to catch-panic
-    /// (31), the panic unwinds past it and the synthesized 500 carries **no**
+    /// and because the request-id layer (position 32) is *inner* to catch-panic
+    /// (34), the panic unwinds past it and the synthesized 500 carries **no**
     /// `x-request-id` — whereas a normal response does (see
     /// `application_route_traverses_request_id_and_security_layers`). That
     /// asymmetry distinguishes "catch-panic is outermost" from "catch-panic merely
@@ -340,15 +358,15 @@ mod tests {
         );
         assert!(
             !resp.headers().contains_key("x-request-id"),
-            "the panic-recovery 500 must not carry a request id — the request-id layer (29) is \
-             inner to catch-panic (31), so it cannot stamp the outermost-synthesized response"
+            "the panic-recovery 500 must not carry a request id — the request-id layer (32) is \
+             inner to catch-panic (34), so it cannot stamp the outermost-synthesized response"
         );
     }
 
     /// The liveness and readiness probes are wired as endpoints by
-    /// `setup_middleware` (validates positions 25 and 30 are reachable). Note the
+    /// `setup_middleware` (validates positions 26 and 33 are reachable). Note the
     /// liveness endpoint is added *outer* to the request-id and Helmet layers
-    /// (positions 29 and 21) precisely so it short-circuits as cheaply as
+    /// (positions 32 and 21) precisely so it short-circuits as cheaply as
     /// possible — which is why those response headers are asserted on a normal
     /// application route below, not on `/live`.
     #[tokio::test]
@@ -379,7 +397,7 @@ mod tests {
     }
 
     /// A normal application route traverses the full stack, so the request-id
-    /// layer (position 29) stamps the response and, when enabled, Helmet
+    /// layer (position 32) stamps the response and, when enabled, Helmet
     /// (position 21) adds security headers (validates those layers wrap ordinary
     /// routes, unlike the short-circuiting health endpoints above).
     #[tokio::test]
@@ -408,7 +426,7 @@ mod tests {
         );
         assert!(
             resp.headers().contains_key("x-request-id"),
-            "request-id layer (29) must stamp a generated id on every application response"
+            "request-id layer (32) must stamp a generated id on every application response"
         );
 
         #[cfg(feature = "security-headers")]

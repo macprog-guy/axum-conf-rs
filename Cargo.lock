@@ -244,6 +244,7 @@ dependencies = [
  "helmet-core",
  "hmac 0.13.0",
  "http",
+ "http-body",
  "humantime-serde",
  "ipnet",
  "jsonwebtoken",

@@ -63,6 +63,7 @@ where
             #[allow(clippy::expect_used)]
             let governor_conf = Box::new(
                 GovernorConfigBuilder::default()
+                    .key_extractor(super::client_ip::ClientIpKeyExtractor)
                     .per_nanosecond((1_000_000_000 / self.config.http.max_requests_per_sec) as u64)
                     .burst_size(self.config.http.max_requests_per_sec)
                     .finish()

@@ -135,17 +135,20 @@ generated from `MIDDLEWARE_ORDER` in `src/fluent/tests/middleware/ordering.rs`; 
 | 19 | `setup_api_versioning` | Extract the API version from path / header / query | `api-versioning` |
 | 20 | `setup_cors` | CORS preflight handling and response headers | `cors` |
 | 21 | `setup_helmet` | Security headers (Helmet) | `security-headers` |
-| 22 | `MiddlewareSlot::InsideRequestSpan` | Hook: inside the `http_request` span | — |
-| 23 | `setup_logging` | Request / response logging | — |
-| 24 | `setup_metrics` | Prometheus metrics layer and the `/metrics` endpoint | `metrics` |
-| 25 | `setup_readiness` | Readiness probe endpoint (benefits from timeout / rate limiting) | — |
-| 26 | `setup_timeout` | Request timeout boundary | — |
-| 27 | `setup_rate_limiting` | Per-IP rate limiting (rejects excess load early) | `rate-limiting` |
-| 28 | `MiddlewareSlot::Edge` | Hook: request id set, before rate limiting / timeout / logging | — |
-| 29 | `setup_request_id` | Generate / propagate the `x-request-id` header (early, for tracing) | — |
-| 30 | `setup_liveness` | Liveness probe endpoint (always reachable, very early) | — |
-| 31 | `setup_catch_panic` | Panic recovery — catches panics from every inner layer (outermost) | — |
-| 32 | `setup_fallback_files` | Fallback static files (must be installed last) | — |
+| 22 | `setup_stream_cutoff` | End streaming responses (`text/event-stream`, `LongLivedStream`) when shutdown begins | — |
+| 23 | `MiddlewareSlot::InsideRequestSpan` | Hook: inside the `http_request` span | — |
+| 24 | `setup_logging` | Request / response logging | — |
+| 25 | `setup_metrics` | Prometheus metrics layer and the `/metrics` endpoint | `metrics` |
+| 26 | `setup_readiness` | Readiness probe endpoint (benefits from timeout / rate limiting) | — |
+| 27 | `setup_timeout` | Request timeout boundary | — |
+| 28 | `setup_rate_limiting` | Per-IP rate limiting (rejects excess load early) | `rate-limiting` |
+| 29 | `MiddlewareSlot::Edge` | Hook: request id, client IP and host check done; before rate limiting / timeout / logging | — |
+| 30 | `setup_allowed_hosts` | Reject hosts not in `allowed_hosts` (probes and main-port metrics exempt) | — |
+| 31 | `setup_client_ip` | Resolve the client IP behind trusted proxies (`ClientIp`) | — |
+| 32 | `setup_request_id` | Generate / propagate the `x-request-id` header (early, for tracing) | — |
+| 33 | `setup_liveness` | Liveness probe endpoint (always reachable, very early) | — |
+| 34 | `setup_catch_panic` | Panic recovery — catches panics from every inner layer (outermost) | — |
+| 35 | `setup_fallback_files` | Fallback static files (must be installed last) | — |
 <!-- END GENERATED: middleware-order -->
 
 ### Test Organization

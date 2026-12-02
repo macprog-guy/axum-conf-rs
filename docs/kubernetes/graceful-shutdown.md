@@ -239,6 +239,29 @@ kubectl logs -f my-service-xxx
 # Should see graceful shutdown logs
 ```
 
+## Streaming Responses (SSE, Datastar)
+
+An SSE or Datastar stream never finishes on its own, so before 0.9 one open stream held
+graceful shutdown for the whole `shutdown_timeout`, and then every request still in flight was
+dropped. Now streaming responses end `shutdown_stream_cutoff` after shutdown begins (default
+`0s`): the body ends cleanly and the client's `EventSource` reconnects, typically to another pod.
+Ordinary requests keep draining under `shutdown_timeout`.
+
+```toml
+[http]
+shutdown_stream_cutoff = "2s"   # default "0s"; "off" keeps streams open as before
+```
+
+A response is treated as a stream when its `Content-Type` is `text/event-stream`, or when it
+carries the `axum_conf::LongLivedStream` extension (for NDJSON or other long-lived bodies):
+
+```rust
+let mut response = Body::from_stream(events).into_response();
+response.extensions_mut().insert(axum_conf::LongLivedStream);
+```
+
+WebSockets (upgraded connections) are not covered.
+
 ## Long-Running Requests
 
 For requests that may exceed `shutdown_timeout`:

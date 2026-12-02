@@ -313,11 +313,11 @@ pub use config::OpenTelemetryConfig;
 pub use config::placeholders;
 pub use config::{
     AllRoles, AnyRole, AppSection, ApplicationRole, ApplicationRoles, AuthMethod,
-    AuthenticatedIdentity, Byte, CheckReport, Config, CorsHeader, CorsMethod, HttpConfig,
-    HttpCorsConfig, HttpDeduplicationConfig, HttpMiddleware, HttpMiddlewareConfig,
-    HttpProxyOidcConfig, HttpXFrameConfig, LoadOptions, LogFormat, LogQuery, LoggingConfig,
-    MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig, StaticDirRoute,
-    StructureCheck, TracingBase, UnknownKey, UnknownKeys, WithRole, XFrameOptions,
+    AuthenticatedIdentity, Byte, CheckReport, ClientIpSource, Config, CorsHeader, CorsMethod,
+    HttpClientIpConfig, HttpConfig, HttpCorsConfig, HttpDeduplicationConfig, HttpMiddleware,
+    HttpMiddlewareConfig, HttpProxyOidcConfig, HttpXFrameConfig, LoadOptions, LogFormat, LogQuery,
+    LoggingConfig, MetricBucketsConfig, MetricMatch, SharedIdentity, StaticDirConfig,
+    StaticDirRoute, StructureCheck, TracingBase, UnknownKey, UnknownKeys, WithRole, XFrameOptions,
 };
 #[cfg(feature = "keycloak")]
 pub use config::{AuthRoutes, HttpOidcConfig};
@@ -328,7 +328,10 @@ pub use config::{CircuitBreakerConfig, CircuitBreakerTargetConfig};
 #[cfg(feature = "session")]
 pub use config::{SameSiteConfig, SessionStoreConfig};
 pub use error::{Error, ErrorKind, ErrorResponse};
-pub use fluent::{FluentRouter, MiddlewareSlot, Readiness, ShutdownNotifier, ShutdownPhase};
+pub use fluent::{
+    ClientIp, FluentRouter, LongLivedStream, MiddlewareSlot, Readiness, ShutdownNotifier,
+    ShutdownPhase,
+};
 #[cfg(feature = "session")]
 pub use tower_sessions::Session;
 pub use utils::{ApiVersion, Sensitive};

@@ -213,6 +213,15 @@ pub enum HttpMiddleware {
     #[cfg(feature = "session")]
     Session,
 
+    /// Resolve the client IP behind trusted proxies (`[http.client_ip]`).
+    ClientIp,
+
+    /// Reject requests for hosts not in `[http] allowed_hosts`.
+    AllowedHosts,
+
+    /// End streaming responses when shutdown begins (`shutdown_stream_cutoff`).
+    StreamCutoff,
+
     /// OpenTelemetry tracing middleware.
     /// Adds distributed tracing spans to requests.
     /// Requires the `opentelemetry` feature.

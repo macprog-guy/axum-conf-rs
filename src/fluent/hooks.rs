@@ -42,8 +42,9 @@ pub enum MiddlewareSlot {
     /// Inside the `http_request` span created by the logging layer, so events
     /// emitted here carry its fields. CORS and security headers wrap it.
     InsideRequestSpan,
-    /// Near the edge: the `x-request-id` is set and the client IP is resolved,
-    /// but rate limiting, timeouts, and logging have not run. For cheap edge
+    /// Near the edge: the `x-request-id` is set, the client IP is resolved
+    /// ([`ClientIp`](crate::ClientIp)), and the host passed `allowed_hosts`, but
+    /// rate limiting, timeouts, and logging have not run. For cheap edge
     /// filtering.
     Edge,
 }

@@ -2,6 +2,7 @@
 mod basic_auth;
 #[cfg(feature = "circuit-breaker")]
 mod circuit_breaker;
+mod client_ip;
 mod cors;
 mod dedup;
 mod identity;
@@ -17,6 +18,8 @@ mod staticdir;
 pub use basic_auth::{BasicAuthApiKey, BasicAuthMode, BasicAuthUser, HttpBasicAuthConfig};
 #[cfg(feature = "circuit-breaker")]
 pub use circuit_breaker::{CircuitBreakerConfig, CircuitBreakerTargetConfig};
+pub(crate) use client_ip::canonical as canonical_ip;
+pub use client_ip::{ClientIpSource, HttpClientIpConfig};
 pub use cors::{CorsHeader, CorsMethod, HttpCorsConfig};
 pub use dedup::HttpDeduplicationConfig;
 pub use identity::{AuthMethod, AuthenticatedIdentity, SharedIdentity};
@@ -420,6 +423,37 @@ pub struct HttpConfig {
     )]
     pub shutdown_timeout: Duration,
 
+    /// How long after shutdown begins streaming responses (`text/event-stream`,
+    /// or marked with [`LongLivedStream`](crate::LongLivedStream)) are ended, so
+    /// they don't hold graceful shutdown until `shutdown_timeout`. Their clients
+    /// reconnect. Ordinary requests keep draining. Default `"0s"` (end them as
+    /// soon as shutdown begins); `"off"` leaves streams running as before 0.9.
+    #[serde(
+        default = "HttpConfig::default_shutdown_stream_cutoff",
+        deserialize_with = "deserialize_optional_duration_or_off"
+    )]
+    pub shutdown_stream_cutoff: Option<Duration>,
+
+    /// How the client IP is resolved behind reverse proxies (`[http.client_ip]`).
+    /// Defaults to the TCP peer address.
+    #[serde(default)]
+    pub client_ip: HttpClientIpConfig,
+
+    /// Host names this service answers to; a request for any other `Host` is
+    /// rejected with `400`. Exact names, IP literals, or `*.example.com` for any
+    /// subdomain (not the apex). Empty (the default) disables the check.
+    ///
+    /// The liveness, readiness, and (when served on the main port) metrics
+    /// routes are always exempt, because Kubernetes probes and scrapers address
+    /// the pod by IP. `X-Forwarded-Host` is honoured only from a peer in
+    /// `[http.client_ip] trusted_proxies`.
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
+
+    /// Additional path prefixes exempt from `allowed_hosts`.
+    #[serde(default)]
+    pub allowed_hosts_exempt_paths: Vec<String>,
+
     /// Middleware include/exclude configuration, from `[http.middleware]`:
     ///
     /// ```toml
@@ -547,6 +581,10 @@ impl HttpConfig {
         1
     }
 
+    fn default_shutdown_stream_cutoff() -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
     fn default_shutdown_timeout() -> Duration {
         Duration::from_secs(30)
     }
@@ -627,6 +665,11 @@ impl HttpConfig {
         #[cfg(feature = "basic-auth")]
         if let Some(basic_auth_config) = &self.basic_auth {
             basic_auth_config.validate()?;
+        }
+
+        self.client_ip.validate()?;
+        for host in &self.allowed_hosts {
+            crate::fluent::HostPattern::parse(host).map_err(crate::Error::invalid_input)?;
         }
 
         if let Some(buckets) = &self.metrics_default_buckets
@@ -865,6 +908,10 @@ impl Default for HttpConfig {
             metrics_upkeep_timeout: None,
             deduplication: None,
             shutdown_timeout: Self::default_shutdown_timeout(),
+            shutdown_stream_cutoff: Self::default_shutdown_stream_cutoff(),
+            client_ip: HttpClientIpConfig::default(),
+            allowed_hosts: Vec::new(),
+            allowed_hosts_exempt_paths: Vec::new(),
             middleware: None,
         }
     }
@@ -930,6 +977,22 @@ impl<'de> Deserialize<'de> for HttpXFrameConfig {
         };
         Ok(HttpXFrameConfig(x_frame_options))
     }
+}
+
+/// Deserializes a human-readable duration (`"5s"`) or `"off"` (`None`).
+fn deserialize_optional_duration_or_off<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Duration>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.trim().eq_ignore_ascii_case("off") {
+        return Ok(None);
+    }
+    humantime_serde::re::humantime::parse_duration(value.trim())
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 #[cfg(test)]

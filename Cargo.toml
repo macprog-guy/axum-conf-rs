@@ -44,6 +44,8 @@ lto = true
 axum = { version = "0.8", features = ["default", "http2"] }
 byte-unit = { version = "5.2", features = ["serde"] }
 http = "1.5"
+# `Body` trait for the shutdown stream cutoff (already in the tree via axum/hyper).
+http-body = "1"
 humantime-serde = "1.1"
 # CIDR matching for the trusted-proxy allow-list (proxy-OIDC header gating).
 ipnet = { version = "2", features = ["serde"] }
@@ -85,7 +87,9 @@ metrics-util = { version = "0.20", optional = true, default-features = false }
 # The `metrics` facade itself, for `testing::LocalMetrics` (thread-local recorder).
 # `^0.24` unifies with the version axum-prometheus records through.
 metrics = { version = "0.24", optional = true }
-tower_governor = { version = "0.8", optional = true }
+# `tracing` is an empty feature that adds `KeyExtractor::name`; enabled so the
+# custom client-IP key extractor compiles however the feature unifies.
+tower_governor = { version = "0.8", optional = true, features = ["tracing"] }
 dashmap = { version = "6.2.1", optional = true }
 
 # Required for config parsing (handlebars substitution)

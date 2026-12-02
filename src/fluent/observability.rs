@@ -557,6 +557,7 @@ where
                             method = %request.method(),
                             uri = %request.uri(),
                             request_id = %request_id,
+                            client_ip = tracing::field::Empty,
                             user = tracing::field::Empty,
                         ),
                         LogQuery::Keys => tracing::info_span!(
@@ -565,6 +566,7 @@ where
                             uri = %request.uri().path(),
                             query_keys = %request.uri().query().map(LogQuery::query_keys).unwrap_or_default(),
                             request_id = %request_id,
+                            client_ip = tracing::field::Empty,
                             user = tracing::field::Empty,
                         ),
                         LogQuery::None => tracing::info_span!(
@@ -572,9 +574,16 @@ where
                             method = %request.method(),
                             uri = %request.uri().path(),
                             request_id = %request_id,
+                            client_ip = tracing::field::Empty,
                             user = tracing::field::Empty,
                         ),
                     };
+
+                    if let Some(super::client_ip::ClientIp(ip)) =
+                        request.extensions().get::<super::client_ip::ClientIp>()
+                    {
+                        span.record("client_ip", tracing::field::display(ip));
+                    }
 
                     // Extract OpenTelemetry context from incoming headers if feature is enabled
                     #[cfg(feature = "opentelemetry")]

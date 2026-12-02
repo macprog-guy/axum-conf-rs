@@ -1,6 +1,56 @@
 # Security Middleware
 
-This guide covers security-focused middleware: rate limiting, authentication, CORS, and security headers.
+This guide covers security-focused middleware: client IP resolution, allowed hosts, rate limiting, authentication, CORS, and security headers.
+
+## Client IP Behind Proxies
+
+Behind an ingress or load balancer, every request's TCP peer is the proxy. Tell axum-conf which
+proxies to trust and where they put the client address:
+
+```toml
+[http.client_ip]
+source = "x-forwarded-for"           # "forwarded" (RFC 7239), "x-real-ip", or "peer" (default)
+trusted_proxies = ["10.0.0.0/8"]     # CIDR ranges of your proxies
+max_hops = 2                         # trusted proxies to walk through (default 1)
+```
+
+Headers are only read when the TCP peer is a trusted proxy. The list is walked **from the
+right**, skipping trusted proxies (at most `max_hops`); the first untrusted address is the
+client. The left-most entry is never trusted on its own, because any client can send it. A
+missing or malformed header falls back to the peer.
+
+The result keys the per-IP rate limiter, is recorded as `client_ip` on the request span, and is
+available to handlers:
+
+```rust
+use axum_conf::ClientIp;
+
+async fn whoami(ClientIp(ip): ClientIp) -> String {
+    ip.to_string()
+}
+```
+
+`[http.proxy_oidc] trusted_proxies` is separate: it decides whether identity headers from the
+**peer** are trusted, and it uses the same CIDR matching.
+
+## Allowed Hosts
+
+Reject requests addressed to any other host (DNS rebinding, `Host` header injection into
+generated links):
+
+```toml
+[http]
+allowed_hosts = ["app.example.com", "*.example.com"]   # empty = disabled (default)
+allowed_hosts_exempt_paths = ["/status"]                # extra exemptions
+```
+
+- Exact names, IP literals, or `*.example.com` for any subdomain (not the apex).
+- The port and a trailing dot are ignored; matching is case-insensitive.
+- The liveness and readiness routes are always exempt, since Kubernetes probes use the pod IP
+  as the host, and so is `/metrics` when it is served on the main port.
+- `X-Forwarded-Host` is honoured only from a peer in `[http.client_ip] trusted_proxies`.
+- Rejected requests get `400 Bad Request` and a WARN log with the (truncated) host. The check
+  runs before rate limiting, so rejected requests do not use up anyone's tokens.
 
 ## Rate Limiting
 
@@ -16,7 +66,8 @@ max_requests_per_sec = 100  # Requests per second per IP
 ### Behavior
 
 - Uses token bucket algorithm
-- Tracks requests per client IP
+- Tracks requests per client IP (the TCP peer, or the resolved client behind trusted proxies;
+  see [Client IP Behind Proxies](#client-ip-behind-proxies))
 - Returns `429 Too Many Requests` when exceeded
 - Resets each second
 

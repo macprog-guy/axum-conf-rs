@@ -34,6 +34,16 @@ max_requests_per_sec = 100            # Rate limit per IP (default: 100, 0 = dis
 # Timeouts
 request_timeout = "30s"               # Request timeout (optional, humantime format)
 shutdown_timeout = "30s"              # Graceful shutdown timeout (default: 30s)
+shutdown_stream_cutoff = "0s"         # End SSE/streaming responses this long after shutdown begins
+                                      # (default: "0s"; "off" = never)
+allowed_hosts = []                    # Accepted Host names; "*.example.com" = subdomains (default: [] = off)
+allowed_hosts_exempt_paths = []       # Extra paths exempt from allowed_hosts (probes always are)
+
+# Client IP behind reverse proxies
+# [http.client_ip]
+# source = "x-forwarded-for"          # "peer" (default) | "x-forwarded-for" | "forwarded" | "x-real-ip"
+# trusted_proxies = ["10.0.0.0/8"]    # Proxies whose forwarding headers are trusted
+# max_hops = 1                        # Trusted proxies to walk through (default: 1)
 
 # Features
 support_compression = false           # Enable gzip/brotli/zstd (default: false)

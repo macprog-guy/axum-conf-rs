@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Metadata when present, else `Accept: text/html`), never for Datastar or `X-Requested-With`
   requests or asset paths (`[http.oidc] redirect_skip_extensions`).
 - The in-memory session store is now bounded (see Added).
+- **Streaming responses end when shutdown begins.** With the new default
+  `[http] shutdown_stream_cutoff = "0s"`, `text/event-stream` responses (SSE, Datastar) and
+  responses marked `LongLivedStream` end as soon as shutdown begins instead of holding graceful
+  shutdown until `shutdown_timeout`. Set `"off"` for the old behaviour.
+- `HttpMiddleware` has three new variants (`ClientIp`, `AllowedHosts`, `StreamCutoff`); an
+  exhaustive `match` on it needs updating.
 - **Facade histograms render as histograms by default.** Every `metrics::histogram!` without a
   `metrics_buckets` entry now gets default buckets (seconds) and renders `_bucket{le=…}` lines
   instead of a summary; the built-in response-body-size histogram gets byte-scale buckets.
@@ -74,6 +80,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anonymous records (`[http] session_max_anonymous`; default 10 000 with the OIDC auth code
   flow, unlimited otherwise), evicting the anonymous record closest to expiry. Authenticated
   sessions are never evicted.
+- **Client IP behind proxies.** `[http.client_ip]` (`source` = `peer` (default) /
+  `x-forwarded-for` / `forwarded` / `x-real-ip`, `trusted_proxies`, `max_hops`) resolves the
+  client address by walking forwarding headers right to left through trusted proxies. Exposed as
+  the `ClientIp` extractor, recorded as `client_ip` on the request span, and used as the rate
+  limiter's key, so clients behind one ingress no longer share a bucket.
+- **`allowed_hosts`.** `[http] allowed_hosts` rejects requests for other hosts with `400`
+  (exact names, IP literals, `*.example.com`). Liveness, readiness and main-port metrics are
+  always exempt; `allowed_hosts_exempt_paths` adds more. `X-Forwarded-Host` is honoured only from
+  trusted proxies.
+- **Event-stream shutdown cutoff.** `[http] shutdown_stream_cutoff` and the `LongLivedStream`
+  response marker (see Breaking / behavioural changes).
 - **Metrics.** `[http] metrics_default_buckets` (see above). `[http] metrics_bind_addr` serves
   `/metrics` on its own listener, started and shut down by `start()` (the main port answers
   `404`); `FluentRouter::take_metrics_router()` hands it out for self-served routers.

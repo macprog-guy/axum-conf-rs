@@ -166,6 +166,74 @@ fn bench_individual_middleware(c: &mut Criterion) {
         });
     }
 
+    // Client IP: X-Forwarded-For walked through a trusted proxy
+    {
+        let mut config = test_config();
+        config.http.client_ip = toml::from_str(
+            "source = \"x-forwarded-for\"\ntrusted_proxies = [\"10.0.0.0/8\"]\nmax_hops = 2",
+        )
+        .unwrap();
+        let router = FluentRouter::without_state(config)
+            .unwrap()
+            .route("/", get(handler))
+            .setup_client_ip()
+            .into_inner();
+        let peer: std::net::SocketAddr = "10.0.0.5:4000".parse().unwrap();
+
+        group.bench_function("client_ip", |b| {
+            b.to_async(&rt).iter(|| async {
+                let mut request = test_request("/");
+                request.headers_mut().insert(
+                    "x-forwarded-for",
+                    "6.6.6.6, 1.2.3.4, 10.0.0.9".parse().unwrap(),
+                );
+                request
+                    .extensions_mut()
+                    .insert(axum::extract::ConnectInfo(peer));
+                let response = router.clone().oneshot(request).await.unwrap();
+                black_box(response)
+            })
+        });
+    }
+
+    // Allowed hosts: a wildcard match
+    {
+        let mut config = test_config();
+        config.http.allowed_hosts = vec!["app.example.com".into(), "*.example.org".into()];
+        let router = FluentRouter::without_state(config)
+            .unwrap()
+            .route("/", get(handler))
+            .setup_allowed_hosts()
+            .into_inner();
+
+        group.bench_function("allowed_hosts", |b| {
+            b.to_async(&rt).iter(|| async {
+                let mut request = test_request("/");
+                request
+                    .headers_mut()
+                    .insert("host", "a.example.org:8443".parse().unwrap());
+                let response = router.clone().oneshot(request).await.unwrap();
+                black_box(response)
+            })
+        });
+    }
+
+    // Stream cutoff on an ordinary (non-streaming) response
+    {
+        let router = FluentRouter::without_state(test_config())
+            .unwrap()
+            .route("/", get(handler))
+            .setup_stream_cutoff()
+            .into_inner();
+
+        group.bench_function("stream_cutoff", |b| {
+            b.to_async(&rt).iter(|| async {
+                let response = router.clone().oneshot(test_request("/")).await.unwrap();
+                black_box(response)
+            })
+        });
+    }
+
     group.finish();
 }
 

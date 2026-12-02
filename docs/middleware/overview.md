@@ -196,6 +196,9 @@ include = [
 | `readiness` | /ready endpoint | Enabled |
 | `session` | Cookie sessions | Enabled if feature on |
 | `opentelemetry` | Distributed tracing | Enabled if configured |
+| `client-ip` | Resolve the client IP behind trusted proxies | Enabled |
+| `allowed-hosts` | Reject hosts not in `allowed_hosts` | Enabled if configured |
+| `stream-cutoff` | End streaming responses on shutdown | Enabled |
 
 ## Static File Serving
 

@@ -17,6 +17,17 @@ impl<State> FluentRouter<State>
 where
     State: Clone + Send + Sync + 'static,
 {
+    /// Logs the startup lines. `Max req/s` is only logged when the rate
+    /// limiter is compiled in and not excluded in `[http.middleware]`.
+    pub(crate) fn log_startup_banner(&self, bind_addr: &str) {
+        tracing::info!("Bound to {}", bind_addr);
+        tracing::info!("Waiting for connections");
+        #[cfg(feature = "rate-limiting")]
+        if self.is_middleware_enabled(crate::HttpMiddleware::RateLimiting) {
+            tracing::info!("Max req/s: {}", self.config.http.max_requests_per_sec);
+        }
+    }
+
     /// Sets up all standard middleware layers in the correct order.
     ///
     /// This is the **recommended way** to configure middleware. It handles the complex
@@ -284,9 +295,7 @@ where
             _ => None,
         };
 
-        tracing::info!("Bound to {}", &bind_addr);
-        tracing::info!("Waiting for connections");
-        tracing::info!("Max req/s: {}", self.config.http.max_requests_per_sec);
+        self.log_startup_banner(&bind_addr);
 
         // Move the tracer provider out of `self` before `self.state`/`self.inner`
         // are consumed, so we can flush exported spans after shutdown completes.

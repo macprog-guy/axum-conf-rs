@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Two startup lines no longer mislead. The `No CORS configuration found. Permissive defaults...`
+  warning is only logged when the `cors` feature is compiled in and CORS isn't excluded in
+  `[http.middleware]` (without the feature there is no CORS layer, so no permissive defaults).
+  The `Max req/s` info line is only logged when the `rate-limiting` feature is compiled in and
+  the middleware isn't excluded. `Bound to` and `Waiting for connections` are unchanged.
+
 ## [0.9.1] - 2026-12-02
 
 ### Added

@@ -443,3 +443,41 @@ async fn test_payload_exceeds_configured_limit() {
     // Should succeed and not be rejected based on payload size
     assert_eq!(response.status(), 413);
 }
+
+fn banner_router(exclude_rate_limiting: bool) -> crate::FluentRouter<()> {
+    let mut config = super::create_test_config();
+    if exclude_rate_limiting {
+        config.http.middleware = Some(crate::HttpMiddlewareConfig::Exclude(vec![
+            crate::HttpMiddleware::RateLimiting,
+        ]));
+    }
+    crate::FluentRouter::without_state(config).expect("Failed to create FluentRouter")
+}
+
+#[cfg(not(feature = "rate-limiting"))]
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn startup_banner_omits_max_req_without_feature() {
+    banner_router(false).log_startup_banner("0.0.0.0:3000");
+    assert!(logs_contain("Bound to 0.0.0.0:3000"));
+    assert!(logs_contain("Waiting for connections"));
+    assert!(!logs_contain("Max req/s"));
+}
+
+#[cfg(feature = "rate-limiting")]
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn startup_banner_omits_max_req_when_excluded() {
+    banner_router(true).log_startup_banner("0.0.0.0:3000");
+    assert!(logs_contain("Bound to 0.0.0.0:3000"));
+    assert!(logs_contain("Waiting for connections"));
+    assert!(!logs_contain("Max req/s"));
+}
+
+#[cfg(feature = "rate-limiting")]
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn startup_banner_logs_max_req_when_enabled() {
+    banner_router(false).log_startup_banner("0.0.0.0:3000");
+    assert!(logs_contain("Max req/s"));
+}

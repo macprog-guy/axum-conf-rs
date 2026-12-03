@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-02
+
 ### Added
 - `FluentRouter::with_session_layer` takes a fully configured `tower_sessions::SessionManagerLayer`
   (cookie name, domain, expiry, signed or private cookies) and uses it in place of the built-in
@@ -584,7 +586,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kubernetes deployment guides with manifests
 - Troubleshooting guide
 
-[Unreleased]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/macprog-guy/axum-conf-rs/compare/281185c46d4a...v0.8.4
 [0.8.3]: https://github.com/macprog-guy/axum-conf-rs/compare/191ea0d0ba70...281185c46d4a

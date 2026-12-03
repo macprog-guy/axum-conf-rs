@@ -161,6 +161,7 @@ access_token_header = "X-Auth-Request-Access-Token"        # Access token (defau
 trusted_proxies = ["10.0.0.0/8", "::1/128"]                # CIDR allow-list of proxy peer IPs
 # shared_secret = "{{ PROXY_SHARED_SECRET }}"              # Secret the proxy must echo
 # shared_secret_header = "X-Proxy-Secret"                  # Header carrying it (default shown)
+# require_trust_anchor = false  # Refuse to start without trusted_proxies/shared_secret (default true in 0.10)
 
 # =============================================================================
 # Basic Auth Configuration (requires 'basic-auth' feature)

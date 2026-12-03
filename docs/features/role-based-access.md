@@ -213,6 +213,28 @@ roles_header = "X-Auth-Request-Roles"  # Default header
 
 The proxy should set the header as: `X-Auth-Request-Roles: admin, editor`.
 
+#### Trust anchor
+
+The identity and role headers are only safe if they provably come from your proxy. Configure
+`trusted_proxies` (CIDR ranges of the proxy's peer IP) and/or a non-empty `shared_secret`
+(echoed by the proxy in `shared_secret_header`). Three postures exist:
+
+- **Anchor set:** headers are honored only from a matching peer or secret.
+- **No anchor, non-production:** headers are trusted from any client, with a startup warning.
+- **No anchor, production** (`RUST_ENV` unset, `prod`, `production` or `release`): headers
+  are ignored (fail-closed), with a startup warning.
+
+```toml
+[http.proxy_oidc]
+require_trust_anchor = true   # refuse to start without trusted_proxies / shared_secret
+shared_secret = "{{ PROXY_SHARED_SECRET }}"
+```
+
+With `require_trust_anchor = true`, a missing trust anchor (including an empty or unset
+`shared_secret`) is a startup error in every environment. We recommend setting it to `true`
+now. The default is `false` in 0.9.x and becomes `true` in 0.10. An explicitly empty
+`shared_secret` already fails validation regardless of this setting.
+
 ## Error Responses
 
 ```bash

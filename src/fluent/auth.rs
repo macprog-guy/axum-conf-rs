@@ -335,6 +335,11 @@ where
             // request: identity/role headers are spoofable unless a trust anchor
             // ties them to the real proxy.
             if !proxy_oidc_config.has_trust_anchor() {
+                tracing::warn!(
+                    "[http.proxy_oidc] has no trust anchor. Set require_trust_anchor = true to \
+                     refuse this at startup; it becomes the default in 0.10 (deprecated: running \
+                     proxy OIDC without trusted_proxies or shared_secret)."
+                );
                 if is_production {
                     tracing::warn!(
                         "Proxy OIDC is enabled in production with no trusted_proxies or \

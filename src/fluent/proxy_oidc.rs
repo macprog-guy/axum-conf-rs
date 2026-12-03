@@ -362,4 +362,55 @@ mod tests {
         // is configured.
         assert!(!is_trusted_source(&config, false, None, &HeaderMap::new()));
     }
+
+    // --- require_trust_anchor = false: deprecation warning + unchanged behavior ---
+
+    async fn identity_status(production: bool) -> axum::http::StatusCode {
+        use tower::ServiceExt;
+        let mut config = crate::Config::new().with_production(production);
+        config.http.proxy_oidc = Some(HttpProxyOidcConfig::default());
+        let app = crate::FluentRouter::without_state(config)
+            .unwrap()
+            .route(
+                "/who",
+                axum::routing::get(
+                    |id: Option<axum::Extension<Arc<crate::AuthenticatedIdentity>>>| async move {
+                        if id.is_some() {
+                            axum::http::StatusCode::OK
+                        } else {
+                            axum::http::StatusCode::UNAUTHORIZED
+                        }
+                    },
+                ),
+            )
+            .setup_proxy_oidc()
+            .into_inner();
+        app.oneshot(
+            axum::http::Request::builder()
+                .uri("/who")
+                .header("X-Auth-Request-User", "jdoe")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+    }
+
+    #[tracing_test::traced_test]
+    #[tokio::test]
+    async fn no_anchor_non_production_trusts_headers_and_warns() {
+        assert_eq!(identity_status(false).await, axum::http::StatusCode::OK);
+        assert!(logs_contain("require_trust_anchor = true"));
+    }
+
+    #[tracing_test::traced_test]
+    #[tokio::test]
+    async fn no_anchor_production_fails_closed_and_warns() {
+        assert_eq!(
+            identity_status(true).await,
+            axum::http::StatusCode::UNAUTHORIZED
+        );
+        assert!(logs_contain("require_trust_anchor = true"));
+    }
 }

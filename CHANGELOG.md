@@ -8,9 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Opt-in step towards a breaking default in 0.10:** `[http.proxy_oidc] require_trust_anchor`
+  (default `false`). When `true`, startup fails unless `trusted_proxies` or a non-empty
+  `shared_secret` is set, in every environment. In 0.10 the default becomes `true`, and proxy
+  OIDC without `trusted_proxies` or a non-empty `shared_secret` will refuse to start. Adding
+  the public field to `HttpProxyOidcConfig` is technically source-breaking for downstream
+  full struct literals (use `..Default::default()`); the struct becomes `#[non_exhaustive]`
+  in 0.10.
 - A warning is logged when `with_session_store` / `with_session_layer` registered a session
   store or layer but `setup_session_handling()` (or `setup_middleware()`) never ran before
   `into_inner()` / `start()`; in that case the application runs without a session layer.
+
+### Deprecated
+- Running `[http.proxy_oidc]` without `trusted_proxies` or a non-empty `shared_secret`
+  (`require_trust_anchor = false`, the 0.9 default) now logs a deprecation warning at
+  startup; it will be refused by default in 0.10.
 
 ### Fixed
 - Two startup lines no longer mislead. The `No CORS configuration found. Permissive defaults...`

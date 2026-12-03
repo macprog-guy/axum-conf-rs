@@ -790,6 +790,18 @@ impl HttpConfig {
             );
         }
 
+        // Opt-in: refuse a missing trust anchor in every environment. Runs before
+        // the empty-secret check so the operator gets the message naming both settings.
+        if let Some(proxy) = &self.proxy_oidc
+            && proxy.require_trust_anchor
+            && !proxy.has_trust_anchor()
+        {
+            return Err(crate::Error::config(
+                "[http.proxy_oidc] require_trust_anchor = true, but no trust anchor is configured: \
+                 set trusted_proxies (CIDR ranges of the proxy) or a non-empty shared_secret.",
+            ));
+        }
+
         // A configured-but-empty proxy shared secret (e.g. an unset `{{ VAR }}`)
         // is dangerous: it must never be honored as a trust anchor. Fail loudly so
         // the operator notices the unset secret instead of silently relying on it.

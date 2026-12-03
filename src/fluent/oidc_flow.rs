@@ -162,14 +162,26 @@ impl OidcClient {
     }
 
     /// Refreshes tokens using a refresh token.
-    pub(crate) async fn refresh_tokens(&self, refresh_token: &str) -> Result<RefreshedTokens> {
-        let response = self
+    pub(crate) async fn refresh_tokens(
+        &self,
+        refresh_token: &str,
+    ) -> std::result::Result<RefreshedTokens, RefreshFailure> {
+        let refresh_token = openidconnect::RefreshToken::new(refresh_token.to_string());
+        let request = self
             .client
-            .exchange_refresh_token(&openidconnect::RefreshToken::new(refresh_token.to_string()))
-            .map_err(|e| Error::authentication(format!("Token endpoint not configured: {e}")))?
+            .exchange_refresh_token(&refresh_token)
+            .map_err(|e| {
+                tracing::debug!(error = %e, reason = "not_configured", "OIDC token refresh failed");
+                RefreshFailure::NotConfigured
+            })?;
+        let response = request
             .request_async(&self.http_client)
             .await
-            .map_err(|e| Error::authentication(format!("Token refresh failed: {e}")))?;
+            .map_err(|e| {
+                let reason = RefreshFailure::classify(&e);
+                tracing::debug!(error = %e, reason = reason.as_label(), "OIDC token refresh failed");
+                reason
+            })?;
 
         let access = response.access_token().secret().clone();
         let refresh = response.refresh_token().map(|t| t.secret().clone());
@@ -193,6 +205,97 @@ impl OidcClient {
         })
     }
 }
+
+/// Why a token refresh failed; a closed set so metric labels stay bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefreshFailure {
+    /// The token endpoint answered `invalid_grant` (refresh token expired/revoked).
+    InvalidGrant,
+    /// Any other OAuth error, unparseable response, or unexpected status.
+    IdpError,
+    /// The IdP could not be reached (connect, TLS, timeout).
+    Transport,
+    /// The provider has no token endpoint.
+    NotConfigured,
+}
+
+impl RefreshFailure {
+    /// The `reason` label value.
+    pub(crate) fn as_label(self) -> &'static str {
+        match self {
+            Self::InvalidGrant => "invalid_grant",
+            Self::IdpError => "idp_error",
+            Self::Transport => "transport",
+            Self::NotConfigured => "not_configured",
+        }
+    }
+
+    /// Classify a token-endpoint error.
+    fn classify<RE>(
+        e: &openidconnect::RequestTokenError<
+            RE,
+            openidconnect::StandardErrorResponse<CoreErrorResponseType>,
+        >,
+    ) -> Self
+    where
+        RE: std::error::Error + 'static,
+    {
+        use openidconnect::RequestTokenError as E;
+        match e {
+            E::ServerResponse(r) if matches!(r.error(), CoreErrorResponseType::InvalidGrant) => {
+                Self::InvalidGrant
+            }
+            E::ServerResponse(_) | E::Parse(..) | E::Other(_) => Self::IdpError,
+            E::Request(_) => Self::Transport,
+        }
+    }
+}
+
+/// Recorders for the refresh counters. No-ops without the `metrics` feature so
+/// call sites need no cfg noise.
+#[cfg(feature = "metrics")]
+mod refresh_metrics {
+    pub(crate) const REFRESH_FAILURES: &str = "axum_conf_oidc_refresh_failures_total";
+    pub(crate) const REFRESH_SUCCESS: &str = "axum_conf_oidc_refresh_success_total";
+
+    pub(crate) fn describe_refresh_metrics() {
+        metrics::describe_counter!(
+            REFRESH_FAILURES,
+            "OIDC session token refresh failures, by reason"
+        );
+        metrics::describe_counter!(REFRESH_SUCCESS, "Successful OIDC session token refreshes");
+        // Register the series at zero so HELP/TYPE render before the first event.
+        metrics::counter!(REFRESH_SUCCESS).absolute(0);
+        for reason in [
+            "invalid_grant",
+            "idp_error",
+            "transport",
+            "not_configured",
+            "no_refresh_token",
+            "id_token_invalid",
+        ] {
+            metrics::counter!(REFRESH_FAILURES, "reason" => reason).absolute(0);
+        }
+    }
+
+    pub(crate) fn record_refresh_failure(reason: &'static str) {
+        metrics::counter!(REFRESH_FAILURES, "reason" => reason).increment(1);
+    }
+
+    pub(crate) fn record_refresh_success() {
+        metrics::counter!(REFRESH_SUCCESS).increment(1);
+    }
+}
+
+#[cfg(not(feature = "metrics"))]
+mod refresh_metrics {
+    pub(crate) fn record_refresh_failure(_reason: &'static str) {}
+    pub(crate) fn record_refresh_success() {}
+}
+
+#[cfg(feature = "metrics")]
+pub(crate) use refresh_metrics::describe_refresh_metrics;
+use refresh_metrics::{record_refresh_failure, record_refresh_success};
 
 /// Fallback access-token lifetime (seconds) used when a refresh response omits
 /// `expires_in`.
@@ -592,6 +695,7 @@ pub(crate) async fn session_to_identity(
         .map(|exp| now >= exp.saturating_sub(30))
         .unwrap_or(false);
 
+    let mut just_refreshed = false;
     if is_expired {
         let oidc_client = request.extensions().get::<Arc<OidcClient>>().cloned();
         let refresh_token: Option<String> = session.get(SESSION_REFRESH_TOKEN).await.ok().flatten();
@@ -612,10 +716,14 @@ pub(crate) async fn session_to_identity(
                             let _ = session.insert(SESSION_ID_TOKEN, idt).await;
                         }
                         let _ = session.insert(SESSION_TOKEN_EXPIRY, refreshed.expiry).await;
+                        // Success is counted once the new ID token passes
+                        // signature re-verification below.
+                        just_refreshed = true;
                         // Continue — identity will be built below from the ID token
                     }
-                    Err(_) => {
+                    Err(reason) => {
                         // Refresh failed — clear session
+                        record_refresh_failure(reason.as_label());
                         let _ = session.flush().await;
                         return next.run(request).await;
                     }
@@ -623,6 +731,7 @@ pub(crate) async fn session_to_identity(
             }
             _ => {
                 // No refresh token or no client — clear and pass through
+                record_refresh_failure("no_refresh_token");
                 let _ = session.flush().await;
                 return next.run(request).await;
             }
@@ -646,6 +755,9 @@ pub(crate) async fn session_to_identity(
             tracing::warn!(
                 "stored session ID token failed signature re-verification; clearing session"
             );
+            if just_refreshed {
+                record_refresh_failure("id_token_invalid");
+            }
             let _ = session.flush().await;
             return next.run(request).await;
         }
@@ -656,6 +768,11 @@ pub(crate) async fn session_to_identity(
         {
             request.extensions_mut().insert(Arc::new(identity));
         }
+    }
+
+    // Reached only when verification did not reject the refreshed token.
+    if just_refreshed {
+        record_refresh_success();
     }
 
     next.run(request).await
@@ -765,6 +882,76 @@ mod tests {
         let payload = engine.encode(serde_json::to_vec(claims).unwrap());
         let signature = engine.encode(b"sig");
         format!("{header}.{payload}.{signature}")
+    }
+
+    #[test]
+    fn refresh_failure_classification() {
+        use openidconnect::{RequestTokenError as E, StandardErrorResponse as R};
+        type Err = E<std::io::Error, R<CoreErrorResponseType>>;
+        let resp = |t| -> Err { E::ServerResponse(R::new(t, None, None)) };
+        assert_eq!(
+            RefreshFailure::classify(&resp(CoreErrorResponseType::InvalidGrant)),
+            RefreshFailure::InvalidGrant
+        );
+        assert_eq!(
+            RefreshFailure::classify(&resp(CoreErrorResponseType::InvalidClient)),
+            RefreshFailure::IdpError
+        );
+        let other: Err = E::Other("boom".into());
+        assert_eq!(RefreshFailure::classify(&other), RefreshFailure::IdpError);
+        let transport: Err = E::Request(std::io::Error::other("down"));
+        assert_eq!(
+            RefreshFailure::classify(&transport),
+            RefreshFailure::Transport
+        );
+        assert_eq!(RefreshFailure::NotConfigured.as_label(), "not_configured");
+    }
+
+    #[cfg(feature = "metrics")]
+    #[tokio::test]
+    async fn describe_registers_series_at_zero() {
+        let m = crate::testing::LocalMetrics::new(&crate::HttpConfig::default());
+        describe_refresh_metrics();
+        let out = m.render();
+        assert!(
+            out.contains("# TYPE axum_conf_oidc_refresh_success_total counter"),
+            "{out}"
+        );
+        assert!(
+            out.contains("axum_conf_oidc_refresh_success_total 0"),
+            "{out}"
+        );
+    }
+
+    #[cfg(feature = "metrics")]
+    #[tokio::test]
+    async fn refresh_counters_are_recorded() {
+        let m = crate::testing::LocalMetrics::new(&crate::HttpConfig::default());
+        describe_refresh_metrics();
+        record_refresh_failure("invalid_grant");
+        record_refresh_failure("invalid_grant");
+        record_refresh_success();
+        let out = m.render();
+        assert!(
+            out.contains("# HELP axum_conf_oidc_refresh_failures_total"),
+            "{out}"
+        );
+        assert!(
+            out.contains("# TYPE axum_conf_oidc_refresh_failures_total counter"),
+            "{out}"
+        );
+        assert!(
+            out.contains("# TYPE axum_conf_oidc_refresh_success_total counter"),
+            "{out}"
+        );
+        assert!(
+            out.contains("axum_conf_oidc_refresh_failures_total{reason=\"invalid_grant\"} 2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("axum_conf_oidc_refresh_success_total 1"),
+            "{out}"
+        );
     }
 
     #[test]

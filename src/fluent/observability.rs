@@ -438,6 +438,18 @@ where
         // `Config::install_metrics`) or installed now.
         let injected = self.metrics.handle.take();
         let (prometheus_layer, metrics_handle) = metrics_pair(&self.config.http, injected);
+        // `setup_oidc` runs before this step, so describe here, once the recorder
+        // is in place. Only the code flow refreshes tokens.
+        #[cfg(feature = "keycloak")]
+        if self
+            .config
+            .http
+            .oidc
+            .as_ref()
+            .is_some_and(|o| o.redirect_uri.is_some())
+        {
+            super::oidc_flow::describe_refresh_metrics();
+        }
         let render = move || {
             let handle = metrics_handle.clone();
             async move { handle.render() }

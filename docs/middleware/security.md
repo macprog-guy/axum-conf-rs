@@ -31,7 +31,8 @@ async fn whoami(ClientIp(ip): ClientIp) -> String {
 ```
 
 `[http.proxy_oidc] trusted_proxies` is separate: it decides whether identity headers from the
-**peer** are trusted, and it uses the same CIDR matching.
+**peer** are trusted, and it uses the same CIDR matching. Set `[http.proxy_oidc]
+require_trust_anchor = true` to refuse to start without a trust anchor (default `true` in 0.10).
 
 ## Allowed Hosts
 

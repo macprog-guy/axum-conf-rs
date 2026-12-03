@@ -790,6 +790,18 @@ impl HttpConfig {
             );
         }
 
+        // Opt-in: refuse a missing trust anchor in every environment. Runs before
+        // the empty-secret check so the operator gets the message naming both settings.
+        if let Some(proxy) = &self.proxy_oidc
+            && proxy.require_trust_anchor
+            && !proxy.has_trust_anchor()
+        {
+            return Err(crate::Error::config(
+                "[http.proxy_oidc] require_trust_anchor = true, but no trust anchor is configured: \
+                 set trusted_proxies (CIDR ranges of the proxy) or a non-empty shared_secret.",
+            ));
+        }
+
         // A configured-but-empty proxy shared secret (e.g. an unset `{{ VAR }}`)
         // is dangerous: it must never be honored as a trust anchor. Fail loudly so
         // the operator notices the unset secret instead of silently relying on it.
@@ -841,7 +853,15 @@ impl HttpConfig {
         }
 
         // Warn if CORS is not explicitly configured (will use permissive defaults)
-        if self.cors.is_none() {
+        // Only meaningful when the CORS layer can actually be installed: the
+        // `cors` feature is compiled in and CORS isn't excluded in `[http.middleware]`.
+        #[cfg(feature = "cors")]
+        if self.cors.is_none()
+            && self
+                .middleware
+                .as_ref()
+                .is_none_or(|m| m.is_enabled(HttpMiddleware::Cors))
+        {
             tracing::warn!(
                 "No CORS configuration found. Permissive defaults will be used, \
                  which allows all origins. Consider configuring explicit CORS rules \
@@ -1374,5 +1394,33 @@ x_frame_options = "SAMEORIGIN"
         let config = Config::new();
         assert!(config.http.x_content_type_nosniff);
         assert!(matches!(config.http.x_frame_options.0, XFrameOptions::Deny));
+    }
+
+    #[cfg(not(feature = "cors"))]
+    #[tracing_test::traced_test]
+    #[test]
+    fn no_cors_warning_without_cors_feature() {
+        let config = Config::<()>::from_toml("").unwrap();
+        config.http.validate().unwrap();
+        assert!(!logs_contain("No CORS configuration"));
+    }
+
+    #[cfg(feature = "cors")]
+    #[tracing_test::traced_test]
+    #[test]
+    fn cors_warning_logged_when_unconfigured() {
+        let config = Config::<()>::from_toml("").unwrap();
+        config.http.validate().unwrap();
+        assert!(logs_contain("No CORS configuration"));
+    }
+
+    #[cfg(feature = "cors")]
+    #[tracing_test::traced_test]
+    #[test]
+    fn no_cors_warning_when_cors_excluded() {
+        let mut config = Config::<()>::from_toml("").unwrap();
+        config.http.middleware = Some(HttpMiddlewareConfig::Exclude(vec![HttpMiddleware::Cors]));
+        config.http.validate().unwrap();
+        assert!(!logs_contain("No CORS configuration"));
     }
 }

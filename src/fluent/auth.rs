@@ -340,13 +340,17 @@ where
                         "Proxy OIDC is enabled in production with no trusted_proxies or \
                          shared_secret configured: X-Auth-Request-* identity headers will be \
                          IGNORED (fail-closed). Configure [http.proxy_oidc] trusted_proxies or \
-                         shared_secret to authenticate via the proxy."
+                         shared_secret to authenticate via the proxy, and set \
+                         require_trust_anchor = true to refuse this at startup (the default in \
+                         0.10; running without a trust anchor is deprecated)."
                     );
                 } else {
                     tracing::warn!(
                         "Proxy OIDC is enabled with no trusted_proxies or shared_secret \
                          configured: X-Auth-Request-* headers are trusted from ANY client. This \
-                         is NOT safe for production — configure a trust anchor."
+                         is NOT safe for production — configure a trust anchor and set \
+                         require_trust_anchor = true to refuse this at startup (the default in \
+                         0.10; running without a trust anchor is deprecated)."
                     );
                 }
             }

@@ -44,6 +44,11 @@ use serde::Deserialize;
 /// When **neither** is configured, the headers are honored only outside production
 /// (`RUST_ENV` unset / `prod` / `production` / `release` ⇒ production) and ignored
 /// in production — i.e. **fail-closed by default**.
+///
+/// Set [`require_trust_anchor = true`](Self::require_trust_anchor) to turn a missing
+/// trust anchor into a startup error in every environment. This is recommended
+/// now; the default changes from `false` to `true` in 0.10, when this struct also
+/// becomes `#[non_exhaustive]` (construct it with `..Default::default()`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct HttpProxyOidcConfig {
     /// Header containing the authenticated user identifier.
@@ -98,6 +103,12 @@ pub struct HttpProxyOidcConfig {
     /// (default `X-Proxy-Secret`).
     #[serde(default = "HttpProxyOidcConfig::default_shared_secret_header")]
     pub shared_secret_header: String,
+
+    /// Refuse to start unless [`trusted_proxies`](Self::trusted_proxies) or a
+    /// non-empty [`shared_secret`](Self::shared_secret) is set. Default `false`
+    /// in 0.9.x; becomes `true` in 0.10. Recommended: set it to `true` now.
+    #[serde(default)]
+    pub require_trust_anchor: bool,
 }
 
 impl Default for HttpProxyOidcConfig {
@@ -112,6 +123,7 @@ impl Default for HttpProxyOidcConfig {
             trusted_proxies: Vec::new(),
             shared_secret: None,
             shared_secret_header: Self::default_shared_secret_header(),
+            require_trust_anchor: false,
         }
     }
 }
@@ -233,5 +245,85 @@ max_payload_size_bytes = "1KiB"
 
         let config: Config = toml_str.parse().expect("Failed to parse config");
         assert!(config.http.proxy_oidc.is_none());
+    }
+
+    fn parse(extra: &str) -> Result<Config, crate::Error> {
+        let toml_str = format!(
+            "[http]\nbind_addr = \"127.0.0.1\"\nbind_port = 3000\nmax_payload_size_bytes = \"1KiB\"\n\n[http.proxy_oidc]\n{extra}\n"
+        );
+        toml_str.parse::<Config>()
+    }
+
+    fn validate(extra: &str) -> Result<(), crate::Error> {
+        parse(extra)?.http.validate()
+    }
+
+    #[test]
+    fn require_trust_anchor_defaults_to_false() {
+        assert!(!HttpProxyOidcConfig::default().require_trust_anchor);
+        let config = parse("").unwrap();
+        assert!(!config.http.proxy_oidc.unwrap().require_trust_anchor);
+    }
+
+    #[test]
+    fn require_trust_anchor_refuses_missing_anchor() {
+        for secret in [
+            "",
+            "shared_secret = \"\"",
+            "shared_secret = \"   \"",
+            "shared_secret = \"{{ UNSET_VAR_REQUIRE_ANCHOR? }}\"",
+        ] {
+            let extra = format!("require_trust_anchor = true\n{secret}");
+            // Independent of the environment: parse() leaves is_production at
+            // its default, and with_production covers both values.
+            for prod in [true, false] {
+                let config = match parse(&extra) {
+                    Ok(c) => c.with_production(prod),
+                    Err(e) => {
+                        // Loading may itself surface the validation error.
+                        let msg = e.to_string();
+                        assert!(
+                            msg.contains("trusted_proxies") && msg.contains("shared_secret"),
+                            "{msg}"
+                        );
+                        continue;
+                    }
+                };
+                let msg = config.http.validate().unwrap_err().to_string();
+                assert!(
+                    msg.contains("trusted_proxies") && msg.contains("shared_secret"),
+                    "{secret:?}: {msg}"
+                );
+                assert!(msg.contains("require_trust_anchor"), "{msg}");
+            }
+        }
+    }
+
+    #[test]
+    fn require_trust_anchor_accepts_shared_secret() {
+        validate("require_trust_anchor = true\nshared_secret = \"s3cret\"").unwrap();
+    }
+
+    #[test]
+    fn require_trust_anchor_accepts_trusted_proxies() {
+        validate("require_trust_anchor = true\ntrusted_proxies = [\"10.0.0.0/8\"]").unwrap();
+    }
+
+    #[test]
+    fn no_anchor_without_flag_is_ok() {
+        validate("").unwrap();
+    }
+
+    #[test]
+    fn empty_secret_without_flag_keeps_existing_error() {
+        let msg = validate("shared_secret = \"\"").unwrap_err().to_string();
+        assert!(msg.contains("is configured but empty"), "{msg}");
+        assert!(!msg.contains("require_trust_anchor"), "{msg}");
+    }
+
+    #[test]
+    fn strict_mode_accepts_require_trust_anchor() {
+        let toml_str = "[http]\nbind_addr = \"127.0.0.1\"\nbind_port = 3000\nmax_payload_size_bytes = \"1KiB\"\n[http.proxy_oidc]\nrequire_trust_anchor = true\nshared_secret = \"x\"\n";
+        Config::<()>::from_toml_with(toml_str, &crate::LoadOptions::strict()).unwrap();
     }
 }

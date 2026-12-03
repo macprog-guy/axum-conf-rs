@@ -133,6 +133,22 @@ where
         }))
     }
 
+    /// Warns when a store or layer was registered but never installed.
+    ///
+    /// `setup_session_handling` takes the registered installer, so
+    /// `custom.is_some() && !applied` means it never ran and the application
+    /// would serve without a session layer. Every accessor that consumes the
+    /// router (`into_inner`, `start`) must call this; a new one must too.
+    pub(crate) fn warn_if_session_unapplied(&self) {
+        if self.session.custom.is_some() && !self.session.applied {
+            tracing::warn!(
+                "with_session_store / with_session_layer was called but setup_session_handling() \
+                 never ran: the application runs WITHOUT a session layer. Call setup_middleware() \
+                 or setup_session_handling() before into_inner()/start()."
+            );
+        }
+    }
+
     fn register_session(mut self, install: InstallFn<State>) -> Self {
         if self.session.applied {
             tracing::warn!(

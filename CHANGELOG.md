@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-03
+
+### Added
+- OIDC session refresh counters (`metrics` + `keycloak`, code flow only):
+  `axum_conf_oidc_refresh_failures_total{reason}` (`invalid_grant`, `idp_error`, `transport`,
+  `not_configured`, `id_token_invalid`, `no_refresh_token`) and
+  `axum_conf_oidc_refresh_success_total`. A failed refresh previously logged the user out
+  silently. See `docs/middleware/observability.md`.
+- **Opt-in step towards a breaking default in 0.10:** `[http.proxy_oidc] require_trust_anchor`
+  (default `false`). When `true`, startup fails unless `trusted_proxies` or a non-empty
+  `shared_secret` is set, in every environment. In 0.10 the default becomes `true`, and proxy
+  OIDC without `trusted_proxies` or a non-empty `shared_secret` will refuse to start. Adding
+  the public field to `HttpProxyOidcConfig` is technically source-breaking for downstream
+  full struct literals (use `..Default::default()`); the struct becomes `#[non_exhaustive]`
+  in 0.10.
+- A warning is logged when `with_session_store` / `with_session_layer` registered a session
+  store or layer but `setup_session_handling()` (or `setup_middleware()`) never ran before
+  `into_inner()` / `start()`; in that case the application runs without a session layer.
+
+### Deprecated
+- Running `[http.proxy_oidc]` without `trusted_proxies` or a non-empty `shared_secret`
+  (`require_trust_anchor = false`, the 0.9 default) now logs a deprecation warning at
+  startup; it will be refused by default in 0.10.
+
+### Fixed
+- Two startup lines no longer mislead. The `No CORS configuration found. Permissive defaults...`
+  warning is only logged when the `cors` feature is compiled in and CORS isn't excluded in
+  `[http.middleware]` (without the feature there is no CORS layer, so no permissive defaults).
+  The `Max req/s` info line is only logged when the `rate-limiting` feature is compiled in and
+  the middleware isn't excluded. `Bound to` and `Waiting for connections` are unchanged.
+
+## [0.9.1] - 2026-12-02
+
 ### Added
 - `FluentRouter::with_session_layer` takes a fully configured `tower_sessions::SessionManagerLayer`
   (cookie name, domain, expiry, signed or private cookies) and uses it in place of the built-in
@@ -584,7 +617,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kubernetes deployment guides with manifests
 - Troubleshooting guide
 
-[Unreleased]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.1...v0.9.2
+[0.9.1]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/macprog-guy/axum-conf-rs/compare/v0.8.4...v0.9.0
 [0.8.4]: https://github.com/macprog-guy/axum-conf-rs/compare/281185c46d4a...v0.8.4
 [0.8.3]: https://github.com/macprog-guy/axum-conf-rs/compare/191ea0d0ba70...281185c46d4a

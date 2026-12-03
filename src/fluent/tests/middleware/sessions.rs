@@ -386,3 +386,75 @@ async fn session_store_registered_after_setup_is_ignored() {
     assert_eq!(cookies.len(), 1, "{cookies:?}");
     assert_eq!(store.writes(), 0, "the late store must not be used");
 }
+
+const UNAPPLIED_WARNING: &str = "setup_session_handling() never ran";
+
+fn test_config() -> Config {
+    Config::new().with_excluded_middlewares(vec![HttpMiddleware::RateLimiting])
+}
+
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn test_unapplied_session_store_warns_once() {
+    let _ = FluentRouter::without_state(test_config())
+        .unwrap()
+        .with_session_store(tower_sessions::MemoryStore::default())
+        .into_inner();
+
+    logs_assert(|lines: &[&str]| {
+        let n = lines
+            .iter()
+            .filter(|l| l.contains(UNAPPLIED_WARNING))
+            .count();
+        if n == 1 {
+            Ok(())
+        } else {
+            Err(format!("expected exactly 1 warning, found {n}"))
+        }
+    });
+}
+
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn test_applied_session_store_does_not_warn() {
+    let _ = FluentRouter::without_state(test_config())
+        .unwrap()
+        .with_session_store(tower_sessions::MemoryStore::default())
+        .setup_session_handling()
+        .await
+        .unwrap()
+        .into_inner();
+
+    assert!(!logs_contain(UNAPPLIED_WARNING));
+}
+
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn test_no_session_store_does_not_warn() {
+    let _ = FluentRouter::without_state(test_config())
+        .unwrap()
+        .into_inner();
+
+    assert!(!logs_contain(UNAPPLIED_WARNING));
+}
+
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn test_start_warns_on_unapplied_session_store() {
+    let mut config = test_config();
+    config.http.bind_port = 0;
+    let router = FluentRouter::without_state(config)
+        .unwrap()
+        .with_session_store(tower_sessions::MemoryStore::default());
+    let handle = tokio::spawn(router.start());
+    for _ in 0..100 {
+        if logs_contain("Waiting for connections") || handle.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    handle.abort();
+
+    assert!(logs_contain(UNAPPLIED_WARNING));
+    assert!(logs_contain("Waiting for connections"));
+}

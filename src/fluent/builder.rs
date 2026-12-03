@@ -267,6 +267,8 @@ where
     where
         State: Clone + Send + Sync + 'static,
     {
+        #[cfg(feature = "session")]
+        self.warn_if_session_unapplied();
         let bind_addr = self.config.http.full_bind_addr();
         let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
 
@@ -636,6 +638,8 @@ where
     /// # }
     /// ```
     pub fn into_inner(self) -> Router<State> {
+        #[cfg(feature = "session")]
+        self.warn_if_session_unapplied();
         self.inner
     }
 }

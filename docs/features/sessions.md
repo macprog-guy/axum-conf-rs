@@ -403,6 +403,9 @@ let router = FluentRouter::without_state(config)?
     .await?;
 ```
 
+If you compose the stack by hand, you must call `setup_session_handling()`;
+otherwise a warning is logged and no session layer is installed.
+
 ### Custom Session Layer
 
 To control what the `session_*` settings don't cover (cookie name, domain or

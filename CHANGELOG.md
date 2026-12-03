@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A warning is logged when `with_session_store` / `with_session_layer` registered a session
+  store or layer but `setup_session_handling()` (or `setup_middleware()`) never ran before
+  `into_inner()` / `start()`; in that case the application runs without a session layer.
+
 ### Fixed
 - Two startup lines no longer mislead. The `No CORS configuration found. Permissive defaults...`
   warning is only logged when the `cors` feature is compiled in and CORS isn't excluded in

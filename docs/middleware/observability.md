@@ -227,6 +227,45 @@ reuses it, and any later call reuses it too. If a later call has different `metr
 and the first call's settings stay in effect. It returns `None` when `with_metrics = false`, and
 must be called from within a Tokio runtime.
 
+### OIDC Session Refresh Metrics
+
+With the authorization-code flow (`[http.oidc] redirect_uri` set), expired sessions are
+refreshed transparently, and a failed refresh silently logs the user out. These counters make
+that visible. They need both the `metrics` and `keycloak` features, and are only described
+(`# HELP` / `# TYPE`) in code-flow mode.
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `axum_conf_oidc_refresh_failures_total` | `reason` | Refresh attempts that ended the session |
+| `axum_conf_oidc_refresh_success_total` | none | Refreshes that succeeded |
+
+`reason` is a closed set:
+
+| reason | When |
+| --- | --- |
+| `invalid_grant` | The IdP rejected the refresh token (expired or revoked) |
+| `idp_error` | Any other OAuth error, an unparseable response, or a non-2xx status |
+| `transport` | The IdP could not be reached (connect, TLS, timeout) |
+| `not_configured` | The provider advertises no token endpoint |
+| `id_token_invalid` | Refresh succeeded but the new ID token failed signature re-verification |
+| `no_refresh_token` | Token expired with no refresh token (or no OIDC client) in the session; not an IdP failure, filter it out if unwanted |
+
+Each refresh attempt counts as either a success or a failure, never both. Failure ratio:
+
+```promql
+sum(rate(axum_conf_oidc_refresh_failures_total[5m]))
+/
+(sum(rate(axum_conf_oidc_refresh_failures_total[5m])) + sum(rate(axum_conf_oidc_refresh_success_total[5m])))
+```
+
+Sample alert for a broken IdP (excluding the benign `no_refresh_token` and `invalid_grant`):
+
+```yaml
+- alert: OidcRefreshFailing
+  expr: sum(rate(axum_conf_oidc_refresh_failures_total{reason=~"idp_error|transport|not_configured|id_token_invalid"}[5m])) > 0.1
+  for: 10m
+```
+
 ### Kubernetes Scraping
 
 ```yaml

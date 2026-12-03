@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- OIDC session refresh counters (`metrics` + `keycloak`, code flow only):
+  `axum_conf_oidc_refresh_failures_total{reason}` (`invalid_grant`, `idp_error`, `transport`,
+  `not_configured`, `id_token_invalid`, `no_refresh_token`) and
+  `axum_conf_oidc_refresh_success_total`. A failed refresh previously logged the user out
+  silently. See `docs/middleware/observability.md`.
 - **Opt-in step towards a breaking default in 0.10:** `[http.proxy_oidc] require_trust_anchor`
   (default `false`). When `true`, startup fails unless `trusted_proxies` or a non-empty
   `shared_secret` is set, in every environment. In 0.10 the default becomes `true`, and proxy

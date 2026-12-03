@@ -264,6 +264,18 @@ mod refresh_metrics {
             "OIDC session token refresh failures, by reason"
         );
         metrics::describe_counter!(REFRESH_SUCCESS, "Successful OIDC session token refreshes");
+        // Register the series at zero so HELP/TYPE render before the first event.
+        metrics::counter!(REFRESH_SUCCESS).absolute(0);
+        for reason in [
+            "invalid_grant",
+            "idp_error",
+            "transport",
+            "not_configured",
+            "no_refresh_token",
+            "id_token_invalid",
+        ] {
+            metrics::counter!(REFRESH_FAILURES, "reason" => reason).absolute(0);
+        }
     }
 
     pub(crate) fn record_refresh_failure(reason: &'static str) {
@@ -893,6 +905,22 @@ mod tests {
             RefreshFailure::Transport
         );
         assert_eq!(RefreshFailure::NotConfigured.as_label(), "not_configured");
+    }
+
+    #[cfg(feature = "metrics")]
+    #[tokio::test]
+    async fn describe_registers_series_at_zero() {
+        let m = crate::testing::LocalMetrics::new(&crate::HttpConfig::default());
+        describe_refresh_metrics();
+        let out = m.render();
+        assert!(
+            out.contains("# TYPE axum_conf_oidc_refresh_success_total counter"),
+            "{out}"
+        );
+        assert!(
+            out.contains("axum_conf_oidc_refresh_success_total 0"),
+            "{out}"
+        );
     }
 
     #[cfg(feature = "metrics")]
